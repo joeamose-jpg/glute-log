@@ -1,0 +1,18 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Glute Log Health Summary",
+        "description": "Enable the authenticated local receiver for the Glute Log app. Data is stored in Home Assistant and exposed to authorized HA users. No summary is received until the app's sync is enabled."
+      },
+      "reconfigure": {
+        "title": "Release current device",
+        "description": "Submitting this form deletes the saved summary and releases its source device. The next authenticated app device to sync becomes the owner. Do this only when you intentionally want to switch devices."
+      }
+    },
+    "abort": {
+      "already_configured": "The receiver is already configured.",
+      "source_released": "The saved summary was cleared and its source device released."
+    }
+  }
+}
