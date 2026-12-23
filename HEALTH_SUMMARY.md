@@ -1,5 +1,7 @@
 # Glute Log Home Assistant summary (experimental)
 
+**Review branch only:** the Glute Log app changes and its JavaScript tests are saved in numbered fragments under `review/`, not yet applied to `index.html`. Join the app patch fragments in order and apply the resulting patch before testing the complete implementation. Join the test fragments into `tests/test_summary.js`. Do not merge or deploy until applied and tested end to end.
+
 This is an opt-in, one-way summary, not a backup or a connection to an assistant. It has not been tested in a live Home Assistant installation. Test with a backup and a non-production Home Assistant instance before use.
 
 ## What it does
