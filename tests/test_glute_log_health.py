@@ -113,7 +113,7 @@ class IntegrationImportTests(unittest.TestCase):
         names = (
             "aiohttp", "aiohttp.web", "homeassistant", "homeassistant.config_entries",
             "homeassistant.core", "homeassistant.exceptions", "homeassistant.helpers",
-            "homeassistant.helpers.storage", "homeassistant.components",
+            "homeassistant.helpers.storage", "homeassistant.helpers.aiohttp_client", "homeassistant.components",
             "homeassistant.components.http", "custom_components",
             "custom_components.glute_log_health", "custom_components.glute_log_health.http",
         )
@@ -147,15 +147,18 @@ class IntegrationImportTests(unittest.TestCase):
         helpers = module("homeassistant.helpers", package=True)
         storage = module("homeassistant.helpers.storage")
         storage.Store = type("Store", (), {})
+        aiohttp_client = module("homeassistant.helpers.aiohttp_client")
+        aiohttp_client.async_get_clientsession = lambda hass: hass.session
         components = module("homeassistant.components", package=True)
         ha_http = module("homeassistant.components.http")
         ha_http.HomeAssistantView = type("HomeAssistantView", (), {})
         ha.config_entries, ha.core, ha.exceptions, ha.helpers, ha.components = configs, core, errors, helpers, components
         helpers.storage = storage
+        helpers.aiohttp_client = aiohttp_client
         components.http = ha_http
-
         cls.integration = importlib.import_module("custom_components.glute_log_health")
         cls.http = importlib.import_module("custom_components.glute_log_health.http")
+        cls.github = importlib.import_module("custom_components.glute_log_health.github")
 
     @classmethod
     def tearDownClass(cls):
@@ -197,6 +200,120 @@ class IntegrationImportTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(response.payload, {"status": "saved"})
         self.assertEqual(received[0]["data"]["sleep_date"], "2026-12-22")
+
+    def test_github_publish_writes_only_allowlisted_summary_to_fixed_private_file(self):
+        import asyncio
+        import base64
+        import json
+        import types
+
+        class Response:
+            def __init__(self, status, payload=None):
+                self.status, self.payload = status, payload
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def json(self):
+                return self.payload
+
+        class Session:
+            def __init__(self):
+                self.responses = [
+                    Response(200, {"private": True}),
+                    Response(200, {"sha": "old-sha"}),
+                    Response(200, {}),
+                ]
+                self.calls = []
+            def get(self, url, **kwargs):
+                self.calls.append(("GET", url, kwargs))
+                return self.responses.pop(0)
+            def put(self, url, **kwargs):
+                self.calls.append(("PUT", url, kwargs))
+                return self.responses.pop(0)
+
+        session = Session()
+        publisher = self.github.GitHubSummaryPublisher(types.SimpleNamespace(session=session), "secret-token")
+        summary = validation.validate_summary(valid_payload())
+        asyncio.run(publisher.async_publish(summary, "2026-12-23T15:30:00+00:00"))
+
+        self.assertEqual([call[0] for call in session.calls], ["GET", "GET", "PUT"])
+        self.assertTrue(all(call[1].startswith("https://api.github.com/") for call in session.calls))
+        self.assertTrue(all(call[2]["allow_redirects"] is False for call in session.calls))
+        self.assertTrue(all(call[2]["headers"]["Authorization"] == "Bearer secret-token" for call in session.calls))
+        put_options = session.calls[-1][2]
+        self.assertEqual(put_options["json"]["sha"], "old-sha")
+        published = json.loads(base64.b64decode(put_options["json"]["content"]))
+        self.assertEqual(set(published), {"schema_version", "published_at", "summary"})
+        self.assertEqual(set(published["summary"]), {"source_id", "updated_at", "data"})
+        self.assertEqual(published["summary"]["data"], summary["data"])
+        self.assertNotIn("secret-token", json.dumps(published))
+        self.assertEqual(session.calls[-1][1], self.github.GITHUB_CONTENT_URL)
+
+    def test_github_publish_refuses_public_repository_and_redirects(self):
+        import asyncio
+        import types
+
+        class Response:
+            def __init__(self, status, payload=None):
+                self.status, self.payload = status, payload
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+            async def json(self):
+                return self.payload
+
+        class Session:
+            def __init__(self, response):
+                self.response, self.calls = response, []
+            def get(self, url, **kwargs):
+                self.calls.append((url, kwargs))
+                return self.response
+
+        async def exercise():
+            public_session = Session(Response(200, {"private": False}))
+            with self.assertRaises(self.github.GitHubPublishError) as public_error:
+                await self.github.GitHubSummaryPublisher(
+                    types.SimpleNamespace(session=public_session), "private-token"
+                ).async_publish(validation.validate_summary(valid_payload()), "2026-12-23T15:30:00+00:00")
+            self.assertEqual(public_error.exception.reason, "repository_not_private")
+            self.assertEqual(len(public_session.calls), 1)
+
+            redirect_session = Session(Response(302, {"private": True}))
+            with self.assertRaises(self.github.GitHubPublishError) as redirect_error:
+                await self.github.GitHubSummaryPublisher(
+                    types.SimpleNamespace(session=redirect_session), "private-token"
+                ).async_publish(validation.validate_summary(valid_payload()), "2026-12-23T15:30:00+00:00")
+            self.assertEqual(redirect_error.exception.reason, "redirect_rejected")
+            self.assertEqual(len(redirect_session.calls), 1)
+            self.assertIs(redirect_session.calls[0][1]["allow_redirects"], False)
+
+        asyncio.run(exercise())
+
+    def test_github_repository_validation_reports_authentication_failure(self):
+        import asyncio
+        import types
+
+        class Response:
+            status = 401
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *args):
+                return False
+        class Session:
+            def get(self, url, **kwargs):
+                self.url, self.kwargs = url, kwargs
+                return Response()
+
+        session = Session()
+        with self.assertRaises(self.github.GitHubPublishError) as error:
+            asyncio.run(self.github.async_validate_private_repository(
+                types.SimpleNamespace(session=session), "bad-token"
+            ))
+        self.assertEqual(error.exception.reason, "invalid_auth")
+        self.assertEqual(session.url, self.github.GITHUB_REPO_URL)
+        self.assertIs(session.kwargs["allow_redirects"], False)
 
     def test_manager_persists_idempotently_and_rejects_conflicts(self):
         import asyncio

@@ -14,5 +14,23 @@
       "already_configured": "The receiver is already configured.",
       "source_released": "The saved summary was cleared and its source device released."
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Optional private GitHub check-ins",
+        "description": "Publishing is off by default. When enabled, only the accepted summary is written to {repository}/summary.json. Use a fine-grained token limited to this private repository with Contents read/write and Metadata read access. Never paste the token into chat. {token_hint} A saved token exists: {token_configured}.",
+        "data": {
+          "publish_enabled": "Enable private GitHub publishing",
+          "github_token": "Fine-grained GitHub token"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "The token was rejected or does not have the required repository access.",
+      "repository_not_found": "The configured private repository was not found or is not accessible.",
+      "repository_not_private": "Publishing requires the repository to be private.",
+      "cannot_connect": "GitHub could not be reached. No settings were changed."
+    }
   }
 }

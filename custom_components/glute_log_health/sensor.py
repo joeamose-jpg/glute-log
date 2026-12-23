@@ -23,6 +23,7 @@ SENSORS: tuple[SensorEntityDescription, ...] = (
     SensorEntityDescription(key="nutrition_date", name="Nutrition Date", icon="mdi:calendar"),
     SensorEntityDescription(key="calories", name="Calories", icon="mdi:fire", native_unit_of_measurement="kcal"),
     SensorEntityDescription(key="protein", name="Protein", icon="mdi:food-steak", native_unit_of_measurement="g"),
+    SensorEntityDescription(key="github_publish_status", name="Check-in Publication Status", icon="mdi:cloud-sync"),
 )
 
 
@@ -53,6 +54,8 @@ class GluteLogSummarySensor(SensorEntity):
 
     @property
     def native_value(self) -> str | int | float | None:
+        if self.entity_description.key == "github_publish_status":
+            return self.manager.publish_status
         summary: dict[str, Any] | None = self.manager.summary
         if summary is None:
             return None
@@ -60,6 +63,10 @@ class GluteLogSummarySensor(SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, str] | None:
+        if self.entity_description.key == "github_publish_status":
+            if self.manager.last_successful_sync is None:
+                return None
+            return {"last_successful_sync": self.manager.last_successful_sync}
         summary = self.manager.summary
         if summary is None:
             return None
