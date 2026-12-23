@@ -1,0 +1,64 @@
+tedIn) { clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null; }
++    return optedIn;
++  }
++  function stopSummarySyncForImport() {
++    summaryEnabled = false; clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
++    try { localStorage.setItem(SUMMARY_ENABLED_KEY, "0"); } catch (e) {}
++    setSummaryStatus(summaryInFlight ? "Off after backup import. A request already in progress may still finish; no retry will be sent." : "Off after backup import. Re-enable explicitly if you want sync.", false);
++  }
++  function handleSummaryStorage(event) {
++    if (event && event.key !== null && event.key !== SUMMARY_ENABLED_KEY) return;
++    var wasEnabled = summaryEnabled;
++    summaryOptedIn();
++    var checkbox = document.getElementById("ha-summary-enabled");
++    if (checkbox) checkbox.checked = summaryEnabled;
++    if (!summaryEnabled) setSummaryStatus(summaryInFlight ? "Off in another tab. A request already in progress may still finish; no retry will be sent." : "Off in another tab. Nothing is sent.", false);
++    else if (!wasEnabled) setSummaryStatus("Enabled in another tab. No data sent until a summary changes or you sync manually.", false);
++  }
++  function summaryData() {
++    var nowDay = today(), currentWeek = weekKey(nowDay), latest = null, count = 0;
++    S.sessions.forEach(function (s) {
++      if (!s || (s.type !== "A" && s.type !== "B") || !summaryDateOk(s.date)) return;
++      if (weekKey(s.date) === currentWeek) count++;
++      if (!latest || s.date >= latest.date) latest = s;
++    });
++    var sleepDate = null, sleepHours = null;
++    Object.keys(S.sleep || {}).sort().forEach(function (d) {
++      var v = Number(S.sleep[d]);
++      if (summaryDateOk(d) && isFinite(v) && v > 0 && (!sleepDate || d > sleepDate)) { sleepDate = d; sleepHours = v; }
++    });
++    var nutritionDate = null, calories = null, protein = null, intake = S.intake;
++    if (intake && intake.date === nowDay && Array.isArray(intake.entries) && intake.entries.length) {
++      var totalsNow = intake.entries.reduce(function (t, e) {
++        t.k += isFinite(Number(e.k)) ? Number(e.k) : 0;
++        t.p += isFinite(Number(e.p)) ? Number(e.p) : 0;
++        return t;
++      }, { k: 0, p: 0 });
++      nutritionDate = nowDay; calories = Math.round(totalsNow.k); protein = Math.round(totalsNow.p * 10) / 10;
++    }
++    return {
++      last_workout_date: latest ? latest.date : null,
++      last_workout_type: latest ? latest.type : null,
++      workouts_this_week: Math.max(0, Math.floor(count)),
++      workout_goal: perWeek() === 3 ? 3 : 2,
++      sleep_date: sleepDate,
++      sleep_hours: sleepHours,
++      nutrition_date: nutritionDate,
++      calories: calories,
++      protein: protein
++    };
++  }
++  function summaryPayload(sourceId, updatedAt, data) {
++    return { version: 1, source_id: sourceId, updated_at: updatedAt, data: {
++      last_workout_date: data.last_workout_date, last_workout_type: data.last_workout_type,
++      workouts_this_week: data.workouts_this_week, workout_goal: data.workout_goal,
++      sleep_date: data.sleep_date, sleep_hours: data.sleep_hours, nutrition_date: data.nutrition_date,
++      calories: data.calories, protein: data.protein
++    } };
++  }
++  function setSummaryStatus(msg, err) {
++    summaryMsg = msg; summaryErr = !!err;
++    var el = document.getElementById("ha-summary-status");
++    if (el) { el.textContent = msg; el.className = "status" + (err ? " err" : ""); }
++  }
++  function summarySecure() {
