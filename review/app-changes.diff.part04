@@ -1,0 +1,25 @@
+
+       '<div class="two"><div><div class="label" style="margin-bottom:6px">Add sessions to</div><select id="ha-target" aria-label="Calendar to add sessions to">' + tgt + '</select></div><div><div class="label" style="margin-bottom:6px">Session time</div><span class="field"><input id="ha-time" type="time" value="' + esc(h.time) + '"></span></div></div>' +
+       '<label class="check"><input type="checkbox" id="ha-auto"' + (h.autoPush ? " checked" : "") + '>Keep this calendar up to date automatically</label><p class="hint">Adds, moves and removes only events named Workout A (home) or Workout B (home) in that calendar, whenever your shifts or sessions change while the app is open. Your shift calendar is never changed.</p><button class="btn small" type="button" id="ha-push">Update calendar now</button>' +
++      '<section><div class="label">Private health summary sync</div><label class="check"><input type="checkbox" id="ha-summary-enabled"' + (summaryEnabled ? " checked" : "") + '>Allow workout, sleep and nutrition summary sync</label><p class="hint">Off by default. When enabled, this phone sends only your last workout date and type, this week’s workout count and goal, latest sleep date and hours, and today’s calories and protein to this Home Assistant. Other Home Assistant users may be able to see the data. Sync runs only while this app is open; it does not copy history to other devices and does not connect to Toqi. Your device ID is stored separately on this phone and is not included in app backups.</p><button class="btn small" type="button" id="ha-summary-sync">Sync summary now</button><p class="status' + (summaryErr ? " err" : "") + '" id="ha-summary-status">' + esc(summaryMsg || (summaryEnabled ? "Enabled. No summary synced yet." : "Off. Nothing is sent.")) + '</p></section>' +
+       '<p class="hint">Your token stays on this phone and is left out of backups. Use a token made just for this app.</p>' +
+       '<details><summary>One-time Home Assistant setup</summary><div><p class="cue">Browsers only allow this site to talk to Home Assistant if you permit it. Add this to your configuration.yaml, merging it into your existing http: section if you have one, then restart Home Assistant. Your address must be https, such as your Nabu Casa link.</p><pre class="cfg">http:\n  cors_allowed_origins:\n    - https://joeamose-jpg.github.io</pre><p class="cue">Create the token in Home Assistant under your profile, then Security, then Long-lived access tokens.</p></div></details>' +
+       '</div></details>';
+@@ -936,14 +1062,25 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
+   });
+   view.addEventListener("change", function (e) {
+     var t = e.target, h = S.settings.ha;
++    if (t.id === "ha-summary-enabled") {
++      summaryEnabled = !!t.checked;
++      try { localStorage.setItem(SUMMARY_ENABLED_KEY, summaryEnabled ? "1" : "0"); } catch (err) { summaryEnabled = false; }
++      summaryOptedIn();
++      if (!summaryEnabled) {
++        clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
++        setSummaryStatus(summaryInFlight ? "Off. A request already in progress may still finish; no retry will be sent." : "Off. Nothing is sent.", false);
++      } else setSummaryStatus("On. No data sent until you choose Sync summary now or a summary changes.", false);
++      return;
++    }
+     if (t.id === "bk-file" && t.files[0]) {
+       var rd = new FileReader();
+       rd.onload = function () {
+         t
