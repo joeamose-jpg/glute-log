@@ -1,0 +1,76 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const path = require("node:path");
+
+const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+const app = html.slice(html.indexOf("<script>") + 8, html.indexOf("</script>"));
+function declaration(name) {
+  const start = app.indexOf("  function " + name + "(");
+  assert.notEqual(start, -1, "missing app function: " + name);
+  const end = app.indexOf("\n  function ", start + 1);
+  return app.slice(start, end === -1 ? app.length : end);
+}
+function makeContext(extra) { return vm.createContext(Object.assign({ console }, extra || {})); }
+function weekKey(s) {
+  const d = new Date(s + "T12:00:00");
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return [d.getFullYear(), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0")].join("-");
+}
+
+function sampleState() {
+  return {
+    sessions: [
+      { date: "2026-12-17", type: "A", ex: [{ name: "private movement", sets: [{ reps: 12 }] }] },
+      { date: "2026-12-21", type: "A" },
+      { date: "2026-12-22", type: "B" },
+      { date: "not-a-date", type: "A" },
+      { date: "2026-12-23", type: "Z" }
+    ],
+    sleep: { "2026-12-19": 6, "2026-12-22": 7.5, "bad-date": 9 },
+    intake: { date: "2026-12-23", entries: [
+      { n: "private meal name", k: 420, p: 22.25 }, { n: "another meal", k: 115, p: 8.25 }
+    ] },
+    settings: { perWeek: 3 }
+  };
+}
+
+test("summary contains only coarse workout, sleep and daily nutrition fields", () => {
+  const context = makeContext({
+    S: sampleState(), today: () => "2026-12-23", weekKey,
+    perWeek: () => 3
+  });
+  vm.runInContext(["summaryDateOk", "summaryData", "summaryPayload"].map(declaration).join("\n"), context);
+  const data = JSON.parse(JSON.stringify(context.summaryData()));
+  assert.deepEqual(data, {
+    last_workout_date: "2026-12-22",
+    last_workout_type: "B",
+    workouts_this_week: 2,
+    workout_goal: 3,
+    sleep_date: "2026-12-22",
+    sleep_hours: 7.5,
+    nutrition_date: "2026-12-23",
+    calories: 535,
+    protein: 30.5
+  });
+  assert.equal(context.summaryDateOk("2026-02-31"), false);
+  assert.equal(context.summaryDateOk("2026-12-23"), true);
+  const payload = JSON.parse(JSON.stringify(context.summaryPayload("device-id", "2026-12-23T15:00:00.000Z", data)));
+  assert.deepEqual(Object.keys(payload).sort(), ["data", "source_id", "updated_at", "version"]);
+  assert.deepEqual(Object.keys(payload.data).sort(), [
+    "calories", "last_workout_date", "last_workout_type", "nutrition_date", "protein", "sleep_date", "sleep_hours", "workout_goal", "workouts_this_week"
+  ]);
+  assert.equal(payload.version, 1);
+  const emptySleep = sampleState(); emptySleep.sleep = { "bad-date": 9, "2026-02-31": 8 };
+  const noSleepContext = makeContext({ S: emptySleep, today: () => "2026-12-23", weekKey, perWeek: () => 2 });
+  vm.runInContext(["summaryDateOk", "summaryData"].map(declaration).join("\n"), noSleepContext);
+  const noSleep = JSON.parse(JSON.stringify(noSleepContext.summaryData()));
+  assert.equal(noSleep.sleep_date, null);
+  assert.equal(noSleep.sleep_hours, null);
+  const noSleepPayload = JSON.parse(JSON.stringify(context.summaryPayload("device-id", "2026-12-23T15:00:01.000Z", noSleep)));
+  assert.equal(noSleepPayload.data.sleep_date, null);
+  assert.equal(noSleepPayload.data.sleep_hours, null);
+  const encoded = JSON.stringify(payload);
+  assert.doe
