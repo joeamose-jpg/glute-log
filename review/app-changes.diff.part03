@@ -1,0 +1,50 @@
++    if (!window.isSecureContext || location.protocol !== "https:") return false;
++    try { var u = new URL(S.settings.ha.url); return u.protocol === "https:" && !u.username && !u.password; } catch (e) { return false; }
++  }
++  function getSummarySourceId() {
++    var existing = localStorage.getItem(SUMMARY_SOURCE_KEY); if (existing) return existing;
++    var c = window.crypto, id;
++    if (!c) throw new Error("This browser cannot create a secure device ID.");
++    if (typeof c.randomUUID === "function") id = c.randomUUID();
++    else if (typeof c.getRandomValues === "function") {
++      var b = new Uint8Array(16); c.getRandomValues(b); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
++      var h = Array.prototype.map.call(b, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
++      id = h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
++    } else throw new Error("This browser cannot create a secure device ID.");
++    localStorage.setItem(SUMMARY_SOURCE_KEY, id); return id;
++  }
++  function nextSummaryTimestamp() {
++    var stored = 0, now = Date.now(); try { stored = Number(localStorage.getItem(SUMMARY_UPDATED_KEY)) || 0; } catch (e) {}
++    summaryLastUpdatedMs = Math.max(now, stored, summaryLastUpdatedMs) + 1;
++    try { localStorage.setItem(SUMMARY_UPDATED_KEY, String(summaryLastUpdatedMs)); } catch (e) {}
++    return new Date(summaryLastUpdatedMs).toISOString();
++  }
++  function scheduleSummarySync() {
++    if (!summaryOptedIn()) return;
++    clearTimeout(summaryTimer);
++    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryOptedIn()) queueSummarySync(summaryData()); }, 700);
++  }
++  function queueSummarySync(data) {
++    if (!summaryOptedIn()) return;
++    if (!summarySecure()) { setSummaryStatus("Enable only over HTTPS, with an HTTPS Home Assistant address.", true); return; }
++    if (summaryInFlight) { summaryPending = data; setSummaryStatus("Summary update queued…", false); return; }
++    summaryInFlight = true;
++    var payload;
++    try { payload = summaryPayload(getSummarySourceId(), nextSummaryTimestamp(), data); }
++    catch (e) { summaryInFlight = false; setSummaryStatus(e.message || "Secure device ID unavailable.", true); return; }
++    if (!summaryOptedIn()) { summaryInFlight = false; return; }
++    setSummaryStatus("Syncing private summary…", false);
++    haFetch("/api/glute_log_health/summary", { method: "POST", body: JSON.stringify(payload) })
++      .then(function () { if (summaryOptedIn()) setSummaryStatus("Summary synced at " + hm(new Date()) + ".", false); })
++      .catch(function (e) { if (summaryOptedIn()) setSummaryStatus(e.message + " It will retry after a later summary change or manual sync.", true); })
++      .then(function () {
++        summaryInFlight = false;
++        if (!summaryOptedIn()) { summaryPending = null; return; }
++        if (summaryPending) { var next = summaryPending; summaryPending = null; queueSummarySync(next); }
++      });
++  }
+   function setHa(msg, err) { haMsg = msg; haErr = !!err; var el = document.getElementById("ha-status"); if (el) { el.textContent = msg; el.className = "status" + (err ? " err" : ""); } }
+   function syncCalendar(quiet) {
+     var h = S.settings.ha;
+@@ -752,6 +877,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
+       '<div><div class="label" style="margin-bottom:6px">Calendars that hold your shifts</div>' + cals + '</div>' +
