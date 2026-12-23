@@ -1,0 +1,45 @@
+    summaryTimer: 123, summaryPending: { workouts: 99 }, summaryInFlight: false,
+    summaryLastJson: JSON.stringify({ workouts: 1 }), localStorage, clearTimeout() {},
+    setSummaryStatus() {}, summaryData: () => state.summary,
+    scheduleSummarySync() { scheduled.push(true); }
+  });
+  vm.runInContext([declaration("stopSummarySyncForImport"), declaration("save")].join("\n"), context);
+  context.stopSummarySyncForImport();
+  assert.equal(store.get("enabled"), "0");
+  assert.equal(context.summaryPending, null);
+  context.save();
+  assert.equal(scheduled.length, 0);
+  const importSource = app.slice(app.indexOf('if (t.id === "bk-file"'), app.indexOf('if (t.dataset.cal'));
+  assert.ok(importSource.indexOf("stopSummarySyncForImport();") < importSource.indexOf("save();"), "import must disable sync before saving restored data");
+});
+
+test("summary timestamps increase even within the same millisecond", () => {
+  const store = new Map();
+  const localStorage = { getItem: k => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)) };
+  class FixedDate extends Date { static now() { return 1000; } }
+  const context = makeContext({ SUMMARY_UPDATED_KEY: "updated", summaryLastUpdatedMs: 0, localStorage, Date: FixedDate });
+  vm.runInContext(declaration("nextSummaryTimestamp"), context);
+  const first = context.nextSummaryTimestamp(), second = context.nextSummaryTimestamp();
+  assert.equal(first, "1970-01-01T00:00:01.001Z");
+  assert.equal(second, "1970-01-01T00:00:01.002Z");
+});
+
+test("haFetch reports 401 and summary conflict 409 without placing credentials in JSON", async () => {
+  const requests = [];
+  const context = makeContext({
+    S: { settings: { ha: { url: "https://ha.example/", token: "secret-token" } } },
+    fetch: async (url, opts) => {
+      requests.push({ url, opts });
+      const status = requests.length === 1 ? 200 : requests.length === 2 ? 401 : 409;
+      return { status, ok: status >= 200 && status < 300, text: async () => "", headers: { get: () => "application/json" } };
+    },
+    Promise
+  });
+  vm.runInContext(declaration("haFetch"), context);
+  await context.haFetch("/api/glute_log_health/summary", { method: "POST", body: JSON.stringify({ data: { protein: 20 } }) });
+  assert.equal(requests[0].url, "https://ha.example/api/glute_log_health/summary");
+  assert.equal(requests[0].opts.headers.Authorization, "Bearer secret-token");
+  assert.doesNotMatch(requests[0].opts.body, /secret-token|ha\.example/);
+  await assert.rejects(context.haFetch("/api/glute_log_health/summary"), /401/);
+  await assert.rejects(context.haFetch("/api/glute_log_health/summary"), /summary \(409 conflict\)/i);
+});
