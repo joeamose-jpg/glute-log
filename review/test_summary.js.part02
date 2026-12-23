@@ -1,0 +1,64 @@
+sNotMatch(encoded, /private meal name|another meal|movement|sets|reps|url|token/i);
+});
+
+test("device source ID uses crypto and remains outside app data", () => {
+  const store = new Map();
+  const localStorage = { getItem: k => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)) };
+  const context = makeContext({
+    SUMMARY_SOURCE_KEY: "source", localStorage,
+    window: { crypto: { randomUUID: () => "secure-random-uuid" } }
+  });
+  vm.runInContext(declaration("getSummarySourceId"), context);
+  assert.equal(context.getSummarySourceId(), "secure-random-uuid");
+  assert.equal(context.getSummarySourceId(), "secure-random-uuid");
+  assert.equal(JSON.stringify({ sessions: sampleState().sessions }).includes("secure-random-uuid"), false);
+  const noCrypto = makeContext({ SUMMARY_SOURCE_KEY: "source", localStorage: { getItem: () => null, setItem() {} }, window: { crypto: {} } });
+  vm.runInContext(declaration("getSummarySourceId"), noCrypto);
+  assert.throws(() => noCrypto.getSummarySourceId(), /cannot create a secure device ID/i);
+});
+
+test("save schedules a debounced sync only when the summary actually changes and opt-in is on", () => {
+  const scheduled = [], state = { summary: { count: 2 }, savedAt: 0 }, store = new Map([["enabled", "1"]]);
+  const context = makeContext({
+    S: state, STORE_KEY: "app", SUMMARY_ENABLED_KEY: "enabled", summaryEnabled: true,
+    summaryData: () => state.summary, summaryLastJson: JSON.stringify({ count: 2 }),
+    scheduleSummarySync() { scheduled.push(true); }, clearTimeout() {}, summaryTimer: null,
+    localStorage: { getItem: k => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)) }
+  });
+  vm.runInContext([declaration("summaryOptedIn"), declaration("save")].join("\n"), context);
+  context.save();
+  assert.equal(scheduled.length, 0, "unrelated save must not sync");
+  context.S.summary = { count: 3 };
+  context.save();
+  assert.equal(scheduled.length, 1);
+  store.set("enabled", "0"); context.summaryEnabled = false;
+  context.S.summary = { count: 4 };
+  context.save();
+  assert.equal(scheduled.length, 1, "disabled sync must not queue");
+});
+
+test("summary writes serialize, use increasing UTC timestamps, and stop after disable", async () => {
+  const store = new Map([["enabled", "1"]]);
+  const localStorage = { getItem: k => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)) };
+  const calls = [], deferred = [];
+  const context = makeContext({
+    S: { settings: { ha: { url: "https://ha.example", token: "not-in-body" } } },
+    SUMMARY_SOURCE_KEY: "source", SUMMARY_ENABLED_KEY: "enabled", SUMMARY_UPDATED_KEY: "updated", summaryEnabled: true,
+    summaryInFlight: false, summaryPending: null, summaryLastUpdatedMs: 0, summaryTimer: null, clearTimeout,
+    window: { isSecureContext: true, crypto: { randomUUID: () => "device-uuid" } },
+    location: { protocol: "https:" }, URL, localStorage,
+    Date, Math, Uint8Array, Promise,
+    summaryPayload: undefined,
+    summarySecure: undefined,
+    hm: () => "15:00",
+    setSummaryStatus() {},
+    haFetch(path, opts) {
+      calls.push({ path, payload: JSON.parse(opts.body), opts });
+      return new Promise((resolve, reject) => deferred.push({ resolve, reject }));
+    }
+  });
+  vm.runInContext([
+    declaration("summaryOptedIn"), declaration("summaryPayload"), declaration("summarySecure"), declaration("getSummarySourceId"),
+    declaration("nextSummaryTimestamp"), declaration("queueSummarySync")
+  ].join("\n"), context);
+  const 
