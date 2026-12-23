@@ -1,0 +1,11 @@
+name: Connectivity preparation
+on:
+  push:
+    branches: [feature/private-health-summary]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo connectivity preparation
