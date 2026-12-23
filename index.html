@@ -186,6 +186,15 @@ nav.tabs button[aria-current="page"] { color: var(--accent); border-top-color: v
 @media (max-width: 380px) { .kpi b { font-size: 18px; } .top .sub { display: none; } }
 
 html { background: #0a1c1a; }
+[hidden] { display: none !important; }
+.menu-btn { background: transparent; border: 0; padding: 14px 12px; margin: -14px 0 -14px -12px; display: grid; place-items: center; min-width: 44px; min-height: 44px; }
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 29; }
+.drawer { position: fixed; top: 0; bottom: 0; left: 0; width: min(300px, 84vw); z-index: 30; background: #0b221f; border-right: 1px solid var(--line2); display: flex; flex-direction: column; gap: 4px; overflow-y: auto;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 16px calc(14px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
+.drawer .dh { display: flex; align-items: center; justify-content: space-between; padding-bottom: 10px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.drawer button.item-btn { background: transparent; border: 0; border-bottom: 1px solid var(--line); text-align: left; padding: 14px 4px; min-height: 48px; font-family: var(--font-mono); font-size: 13px; letter-spacing: .14em; text-transform: uppercase; color: var(--fg); }
+.drawer button.item-btn[aria-current="true"] { color: var(--accent); }
+.drawer .ver { margin-top: auto; padding-top: 14px; }
 nav.tabs { grid-template-columns: repeat(5, 1fr); }
 nav.tabs button { font-size: 11px; letter-spacing: .1em; padding-inline: 2px; }
 select { width: 100%; min-width: 0; background: rgba(0,0,0,.25); border: 1px solid var(--line); border-radius: 0; padding: 10px; min-height: 44px; font-family: var(--font-mono); font-size: 14px; color: var(--fg); }
@@ -223,9 +232,22 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
 </head>
 <body>
 <div class="wrap">
-  <div class="top"><span class="burger" aria-hidden="true"></span><h1>Hermes // Glute log</h1><span class="sub" id="today-label"></span></div>
+  <div class="top"><button class="menu-btn" id="menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="drawer"><span class="burger" aria-hidden="true"></span></button><h1>Hermes // Glute log</h1><span class="sub" id="today-label"></span></div>
   <main id="view"></main>
 </div>
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer" aria-label="Menu" hidden>
+  <div class="dh"><span class="label">Menu</span><button class="btn small" id="menu-close" type="button">Close</button></div>
+  <button class="item-btn" type="button" data-go="today">Today</button>
+  <button class="item-btn" type="button" data-go="plan">Plan and level-up</button>
+  <button class="item-btn" type="button" data-go="week">Week and calendar</button>
+  <button class="item-btn" type="button" data-go="log">Log and awards</button>
+  <button class="item-btn" type="button" data-go="fuel">Fuel and meals</button>
+  <button class="item-btn" type="button" id="m-export">Export backup</button>
+  <button class="item-btn" type="button" id="m-import">Import backup</button>
+  <button class="item-btn" type="button" id="m-refresh">Refresh app</button>
+  <p class="hint ver">Hermes glute log v5</p>
+</aside>
 <div class="rest" id="rest" hidden>
   <span class="label">Rest</span><span class="time" id="rest-time">01:15</span>
   <button class="btn small" id="rest-add" type="button">+15 s</button>
@@ -304,7 +326,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       sessions: [], weights: [], drafts: {}, intake: { date: "", entries: [] }, dayLog: {}, sleep: {},
       meals: [], customIng: [], build: { name: "", servings: 1, lines: [], editId: null },
       badges: {}, manualBusy: {}, pushed: {},
-      settings: { kcal: null, protein: null, perWeek: 2, ha: { url: "", token: "", kw: "shift, work", cals: [], calList: [], target: "", time: "18:00", cache: null } },
+      settings: { kcal: null, protein: null, perWeek: 2, ha: { url: "", token: "", kw: "shift, work", cals: [], calList: [], target: "", time: "18:00", autoPush: false, cache: null } },
       savedAt: 0
     };
   }
@@ -453,7 +475,10 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     return fetch(h.url.replace(/\/+$/, "") + path, opts).then(function (r) {
       if (r.status === 401) throw new Error("Home Assistant rejected the token (401).");
       if (!r.ok) throw new Error("Home Assistant replied " + r.status + ".");
-      return r.json().catch(function () { return {}; });
+      return r.text().then(function (t) {
+        if (!t) return {};
+        try { return JSON.parse(t); } catch (e) { throw new Error("Home Assistant did not return calendar data (got " + (r.headers.get("content-type") || "an unknown reply") + "). The address may point at a proxy or login page."); }
+      });
     }, function () { throw new Error("Could not reach Home Assistant. Check the address is https, that you are online, and that CORS allows this site."); });
   }
   function setHa(msg, err) { haMsg = msg; haErr = !!err; var el = document.getElementById("ha-status"); if (el) { el.textContent = msg; el.className = "status" + (err ? " err" : ""); } }
@@ -466,31 +491,72 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     return Promise.all(h.cals.map(function (c) { return haFetch("/api/calendars/" + encodeURIComponent(c) + q); })).then(function (res) {
       var evs = []; res.forEach(function (r) { if (Array.isArray(r)) evs = evs.concat(r); });
       h.cache = { at: Date.now(), days: mapEvents(evs), count: evs.length };
-      save(); haBusy = false; setHa("Synced at " + hm(new Date()) + ". " + evs.length + " events in the next 9 days.", false); if (tab === "week" || tab === "today") render();
+      save(); haBusy = false; setHa("Synced at " + hm(new Date()) + ". " + evs.length + " events in the next 9 days.", false); if (tab === "week" || tab === "today") render(); scheduleReconcile();
     }).catch(function (err) { haBusy = false; setHa(err.message, true); });
   }
   function loadCalendars() {
     setHa("Loading calendars...", false);
     return haFetch("/api/calendars").then(function (list) {
-      S.settings.ha.calList = (Array.isArray(list) ? list : []).map(function (c) { return { id: c.entity_id, name: c.name || c.entity_id }; });
+      if (!Array.isArray(list)) throw new Error("Unexpected reply from Home Assistant. Check the address and token.");
+      if (!list.length) throw new Error("Connected, but this token can see no calendars.");
+      S.settings.ha.calList = list.map(function (c) { return { id: c.entity_id, name: c.name || c.entity_id }; });
       save(); setHa(S.settings.ha.calList.length + " calendars found. Tick the ones that hold your shifts.", false); render();
     }).catch(function (err) { setHa(err.message, true); });
   }
-  function pushPlanned() {
-    var h = S.settings.ha, plan = planWeek();
-    if (!h.target) { setHa("Choose a calendar to add sessions to first.", true); return; }
-    if (!plan.length) { setHa("No planned sessions to add.", true); return; }
-    var todo = plan.filter(function (p) { return !S.pushed[p.date + p.type]; });
-    if (!todo.length) { setHa("Those sessions are already on your calendar.", false); return; }
-    var tm = h.time || "18:00", endH = (+tm.split(":")[0] + 1) % 24, endM = tm.split(":")[1];
-    setHa("Adding " + todo.length + " sessions...", false);
-    Promise.all(todo.map(function (p) {
-      return haFetch("/api/services/calendar/create_event", { method: "POST", body: JSON.stringify({
-        entity_id: h.target, summary: "Workout " + p.type + " (home)",
-        start_date_time: p.date + " " + tm + ":00", end_date_time: p.date + " " + pad2(endH) + ":" + endM + ":00" }) })
-        .then(function () { S.pushed[p.date + p.type] = true; });
-    })).then(function () { save(); setHa("Added " + todo.length + " sessions to your calendar.", false); })
-      .catch(function (err) { save(); setHa(err.message + " The target must be a calendar that allows new events, such as a Local Calendar.", true); });
+  function haWs(commands) {
+    var h = S.settings.ha;
+    return new Promise(function (resolve, reject) {
+      var ws, idx = 0, done = false, results = [];
+      try { ws = new WebSocket(h.url.replace(/\/+$/, "").replace(/^http/, "ws") + "/api/websocket"); } catch (e) { reject(new Error("Could not open a live connection to Home Assistant.")); return; }
+      var timer = setTimeout(function () { fail(new Error("Home Assistant did not answer in time.")); }, 12000);
+      function fail(err) { if (done) return; done = true; clearTimeout(timer); try { ws.close(); } catch (e) {} reject(err); }
+      function finish() { if (done) return; done = true; clearTimeout(timer); try { ws.close(); } catch (e) {} resolve(results); }
+      function next() { if (idx >= commands.length) { finish(); return; } ws.send(JSON.stringify(Object.assign({ id: idx + 1 }, commands[idx]))); }
+      ws.onerror = function () { fail(new Error("Could not open a live connection to Home Assistant.")); };
+      ws.onmessage = function (ev) {
+        var m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+        if (m.type === "auth_required") ws.send(JSON.stringify({ type: "auth", access_token: h.token }));
+        else if (m.type === "auth_ok") next();
+        else if (m.type === "auth_invalid") fail(new Error("Home Assistant rejected the token."));
+        else if (m.type === "result") { results.push(m.success ? { ok: true } : { ok: false, error: (m.error && m.error.message) || "failed" }); idx++; next(); }
+      };
+    });
+  }
+  var recBusy = false, recAgain = false, recTimer = null;
+  function scheduleReconcile() { if (!S.settings.ha.autoPush || !S.settings.ha.target) return; clearTimeout(recTimer); recTimer = setTimeout(function () { reconcile(true); }, 1500); }
+  function reconcile(auto) {
+    var h = S.settings.ha, say = function (m, e) { setHa(m, e); };
+    if (!h.url || !h.token) { say("Add your Home Assistant address and token first.", true); return Promise.resolve(); }
+    if (!h.target) { say("Choose a calendar to add sessions to first.", true); return Promise.resolve(); }
+    if (h.cals.indexOf(h.target) >= 0) { setHa("Pick a different calendar for sessions than your shift calendar, so shifts are never touched.", true); return Promise.resolve(); }
+    if (recBusy) { recAgain = true; return Promise.resolve(); }
+    recBusy = true; say("Updating calendar...", false);
+    var tm = h.time || "18:00", plan = planWeek(), want = {}, now = new Date();
+    plan.forEach(function (p) { want[p.date + " " + tm + " " + p.type] = p; });
+    var st = new Date(); st.setHours(0, 0, 0, 0); var en = new Date(st); en.setDate(en.getDate() + 10);
+    var q = "?start=" + encodeURIComponent(st.toISOString()) + "&end=" + encodeURIComponent(en.toISOString());
+    return haFetch("/api/calendars/" + encodeURIComponent(h.target) + q).then(function (evs) {
+      var have = {}, toDel = [];
+      (Array.isArray(evs) ? evs : []).forEach(function (e) {
+        var mm = /^Workout ([AB]) \(home\)$/.exec(e.summary || ""), sd = pd(e.start); if (!mm || !sd || sd.all) return;
+        var key = ymd(sd.dt) + " " + hm(sd.dt) + " " + mm[1];
+        if (have[key] || !want[key]) { if (sd.dt > now && e.uid) toDel.push(e); } else have[key] = true;
+      });
+      var toAdd = Object.keys(want).filter(function (k) { return !have[k]; }).map(function (k) { return want[k]; });
+      var endH = (+tm.split(":")[0] + 1) % 24, endM = tm.split(":")[1];
+      return Promise.all(toAdd.map(function (p) {
+        return haFetch("/api/services/calendar/create_event", { method: "POST", body: JSON.stringify({ entity_id: h.target, summary: "Workout " + p.type + " (home)",
+          start_date_time: p.date + " " + tm + ":00", end_date_time: p.date + " " + pad2(endH) + ":" + endM + ":00" }) });
+      })).then(function () {
+        if (!toDel.length) return [];
+        return haWs(toDel.map(function (e) { var c = { type: "calendar/event/delete", entity_id: h.target, uid: e.uid }; if (e.recurrence_id) c.recurrence_id = e.recurrence_id; return c; }));
+      }).then(function (res) {
+        var bad = res.filter(function (r) { return !r.ok; });
+        if (bad.length) throw new Error("Added " + toAdd.length + " but could not remove " + bad.length + ": " + bad[0].error);
+        say("Calendar up to date at " + hm(new Date()) + ". Added " + toAdd.length + ", removed " + toDel.length + ".", false);
+      });
+    }).catch(function (err) { setHa(err.message + " The sessions calendar must be one that allows changes, such as a Local Calendar.", true); })
+      .then(function () { recBusy = false; if (recAgain) { recAgain = false; reconcile(true); } });
   }
 
   // ---------- Nutrition ----------
@@ -685,7 +751,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       '<p class="status' + (haErr ? " err" : "") + '" id="ha-status">' + esc(haMsg || (h.cache ? "Last synced " + new Date(h.cache.at).toLocaleString("en-GB") + "." : "Not synced yet.")) + '</p>' +
       '<div><div class="label" style="margin-bottom:6px">Calendars that hold your shifts</div>' + cals + '</div>' +
       '<div class="two"><div><div class="label" style="margin-bottom:6px">Add sessions to</div><select id="ha-target" aria-label="Calendar to add sessions to">' + tgt + '</select></div><div><div class="label" style="margin-bottom:6px">Session time</div><span class="field"><input id="ha-time" type="time" value="' + esc(h.time) + '"></span></div></div>' +
-      '<button class="btn small" type="button" id="ha-push">Add suggested sessions to calendar</button>' +
+      '<label class="check"><input type="checkbox" id="ha-auto"' + (h.autoPush ? " checked" : "") + '>Keep this calendar up to date automatically</label><p class="hint">Adds, moves and removes only events named Workout A (home) or Workout B (home) in that calendar, whenever your shifts or sessions change while the app is open. Your shift calendar is never changed.</p><button class="btn small" type="button" id="ha-push">Update calendar now</button>' +
       '<p class="hint">Your token stays on this phone and is left out of backups. Use a token made just for this app.</p>' +
       '<details><summary>One-time Home Assistant setup</summary><div><p class="cue">Browsers only allow this site to talk to Home Assistant if you permit it. Add this to your configuration.yaml, merging it into your existing http: section if you have one, then restart Home Assistant. Your address must be https, such as your Nabu Casa link.</p><pre class="cfg">http:\n  cors_allowed_origins:\n    - https://joeamose-jpg.github.io</pre><p class="cue">Create the token in Home Assistant under your profile, then Security, then Long-lived access tokens.</p></div></details>' +
       '</div></details>';
@@ -821,7 +887,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     });
     if (!exs.length) { toast("Tick at least one set"); return; }
     S.sessions.push({ id: String(Date.now()), date: today(), type: type, energy: d.energy, mot: d.mot, ex: exs });
-    delete S.drafts[type]; viewType = nextType(); save(); toast("Session logged"); checkBadges(); window.scrollTo(0, 0); render();
+    delete S.drafts[type]; viewType = nextType(); save(); toast("Session logged"); checkBadges(); scheduleReconcile(); window.scrollTo(0, 0); render();
   }
   function exportData() {
     var copy = JSON.parse(JSON.stringify(S)); copy.settings.ha.token = ""; copy.settings.ha.cache = null;
@@ -833,6 +899,23 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   document.getElementById("tabs").addEventListener("click", function (e) {
     var b = e.target.closest("button"); if (!b) return; tab = b.dataset.tab; render(); window.scrollTo(0, 0);
     if (tab === "week" && S.settings.ha.url && S.settings.ha.cals.length) syncCalendar(true);
+  });
+  function setMenu(open) {
+    document.getElementById("drawer").hidden = !open; document.getElementById("scrim").hidden = !open;
+    document.getElementById("menu-btn").setAttribute("aria-expanded", open);
+    if (open) { Array.prototype.forEach.call(document.querySelectorAll("#drawer [data-go]"), function (b) { b.setAttribute("aria-current", b.dataset.go === tab); }); document.getElementById("menu-close").focus(); }
+    else document.getElementById("menu-btn").focus();
+  }
+  document.getElementById("menu-btn").addEventListener("click", function () { setMenu(true); });
+  document.getElementById("menu-close").addEventListener("click", function () { setMenu(false); });
+  document.getElementById("scrim").addEventListener("click", function () { setMenu(false); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape" && !document.getElementById("drawer").hidden) setMenu(false); });
+  document.getElementById("drawer").addEventListener("click", function (e) {
+    var b = e.target.closest("button"); if (!b) return;
+    if (b.dataset.go) { tab = b.dataset.go; setMenu(false); render(); window.scrollTo(0, 0); if (tab === "week" && S.settings.ha.url && S.settings.ha.cals.length) syncCalendar(true); return; }
+    if (b.id === "m-export") { setMenu(false); exportData(); return; }
+    if (b.id === "m-import") { tab = "log"; setMenu(false); render(); setTimeout(function () { var f = document.getElementById("bk-import"); if (f) f.scrollIntoView({ block: "center" }); }, 50); return; }
+    if (b.id === "m-refresh") { location.reload(); }
   });
   document.getElementById("rest-add").addEventListener("click", function () { restEnd += 15000; tickRest(); });
   document.getElementById("rest-skip").addEventListener("click", function () { clearInterval(restTimer); document.getElementById("rest").hidden = true; });
@@ -866,7 +949,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       rd.readAsText(t.files[0]); return;
     }
     if (t.dataset.cal !== undefined) { var i = h.cals.indexOf(t.dataset.cal); if (t.checked && i < 0) h.cals.push(t.dataset.cal); if (!t.checked && i >= 0) h.cals.splice(i, 1); save(); }
-    else if (t.id === "ha-target") { h.target = t.value; save(); }
+    else if (t.id === "ha-target") { h.target = t.value; save(); scheduleReconcile(); }
+    else if (t.id === "ha-auto") { h.autoPush = t.checked; save(); if (t.checked) reconcile(false); }
+    else if (t.id === "ha-time") { h.time = t.value; save(); scheduleReconcile(); }
   });
   view.addEventListener("click", function (e) {
     var t = e.target;
@@ -892,11 +977,11 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var sl = t.closest("[data-sleep]");
     if (sl) { var val = +sl.dataset.sleep; if (S.sleep[today()] === val) delete S.sleep[today()]; else S.sleep[today()] = val; save(); checkBadges(); render(); return; }
     var mo = t.closest("[data-month]"); if (mo) { monthSel = +mo.dataset.month; render(); return; }
-    var pw = t.closest("[data-pw]"); if (pw) { S.settings.perWeek = +pw.dataset.pw; save(); render(); return; }
-    var dy = t.closest("[data-day]"); if (dy) { var k = dy.dataset.day; if (S.manualBusy[k]) delete S.manualBusy[k]; else S.manualBusy[k] = true; save(); render(); return; }
+    var pw = t.closest("[data-pw]"); if (pw) { S.settings.perWeek = +pw.dataset.pw; save(); render(); scheduleReconcile(); return; }
+    var dy = t.closest("[data-day]"); if (dy) { var k = dy.dataset.day; if (S.manualBusy[k]) delete S.manualBusy[k]; else S.manualBusy[k] = true; save(); render(); scheduleReconcile(); return; }
     if (t.closest("#ha-load")) { loadCalendars(); return; }
     if (t.closest("#ha-sync")) { syncCalendar(false); return; }
-    if (t.closest("#ha-push")) { pushPlanned(); return; }
+    if (t.closest("#ha-push")) { reconcile(false); return; }
     if (t.closest("#w-add")) {
       var st = num(document.getElementById("w-st").value), lb = num(document.getElementById("w-lb").value) || 0;
       if (st === null || st < 3 || st > 40) { toast("Enter your weight in stone"); return; }
