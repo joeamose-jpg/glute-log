@@ -198,6 +198,7 @@ html { background: #0a1c1a; }
 nav.tabs { grid-template-columns: repeat(5, 1fr); }
 nav.tabs button { font-size: 11px; letter-spacing: .1em; padding-inline: 2px; }
 select { width: 100%; min-width: 0; background: rgba(0,0,0,.25); border: 1px solid var(--line); border-radius: 0; padding: 10px; min-height: 44px; font-family: var(--font-mono); font-size: 14px; color: var(--fg); }
+#fuel-date, input[data-fuel-edit] { width: 100%; min-width: 0; background: rgba(0,0,0,.25); border: 1px solid var(--line); border-radius: 0; padding: 10px; min-height: 44px; font-family: var(--font-mono); font-size: 14px; color: var(--fg); }
 .field input[type="time"], .field input[type="password"], .field input[type="url"], .field input[type="text"] { padding-right: 10px; }
 .day { display: grid; grid-template-columns: 74px minmax(0,1fr) auto; gap: 10px; align-items: center; width: 100%; padding: 10px 0; min-height: 48px; background: transparent; border: 0; border-top: 1px solid var(--line); text-align: left; color: var(--fg); }
 .day:first-child { border-top: 0; }
@@ -227,6 +228,9 @@ details > div { padding: 14px; display: grid; gap: 12px; }
 .sleepbtns { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .sleepbtns button { min-height: 44px; border: 1px solid var(--line2); background: transparent; font-family: var(--font-mono); font-size: 14px; color: var(--muted); }
 .sleepbtns button[aria-pressed="true"] { background: var(--accentbg); border-color: var(--accent); color: var(--accent); }
+.record-tools { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+.record-ex { border-top:1px solid var(--line); padding-top:10px; display:grid; gap:8px; }
+.record-set { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap:8px; align-items:center; }
 pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px solid var(--line); font-family: var(--font-mono); font-size: 12px; overflow-x: auto; color: var(--fg); user-select: all; }
 </style>
 </head>
@@ -326,7 +330,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   // ---------- State ----------
   function blank() {
     return {
-      sessions: [], weights: [], drafts: {}, intake: { date: "", entries: [] }, dayLog: {}, sleep: {},
+      sessions: [], weights: [], drafts: {}, intake: { date: "", entries: [] }, fuelDays: {}, fuelReconciled: {}, dayLog: {}, sleep: {},
       meals: [], customIng: [], build: { name: "", servings: 1, lines: [], editId: null },
       badges: {}, manualBusy: {}, pushed: {},
       settings: { kcal: null, protein: null, perWeek: 2, ha: { url: "", token: "", kw: "shift, work", cals: [], calList: [], target: "", time: "18:00", autoPush: false, cache: null } },
@@ -334,7 +338,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     };
   }
   var S = blank();
-  var tab = "today", viewType = null, monthSel = 0;
+  var pendingBackupImport = null, backupImportError = "";
+  var tab = "today", viewType = null, monthSel = 0, fuelDate = today(), fuelEditId = null;
+  var sleepEditDate = null, sleepEditValue = "", weightEditId = null, weightEditDate = null, weightEditSt = "", weightEditLb = "", workoutEditId = null, workoutDraft = null;
   var restEnd = 0, restTimer = null;
   var haMsg = "", haErr = false, haBusy = false, haOpen = true;
   var summaryEnabled = false, summaryMsg = "", summaryErr = false, summaryTimer = null, summaryDayTimer = null;
@@ -351,9 +357,57 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   function hm(d) { return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); }
   function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
   function num(v) { var n = parseFloat(String(v).replace(",", ".")); return isFinite(n) ? n : null; }
+  function strictNum(v) { var s = String(v == null ? "" : v).trim(); if (!/^(?:\d+)(?:[.,]\d+)?$/.test(s)) return null; var n = Number(s.replace(",", ".")); return isFinite(n) ? n : null; }
+  function validRecordDate(s) {
+    if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    var d = new Date(s + "T00:00:00Z"); return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s && s <= today();
+  }
+  function chronological(a, b) { return String(a.date).localeCompare(String(b.date)); }
+  function latestRecord(a) { var out = null; a.forEach(function (x) { if (x && x.date && (!out || x.date >= out.date)) out = x; }); return out; }
+  function sortHistory() { S.sessions.sort(chronological); S.weights.sort(chronological); }
+  function newRecordId(prefix, collection) {
+    var id; do { id = prefix + Date.now() + Math.random().toString(36).slice(2, 8); }
+    while (collection.some(function (x) { return String(x.id) === id; })); return id;
+  }
   function r0(n) { return Math.round(n); }
   function r1(n) { return Math.round(n * 10) / 10; }
   function avg(a) { return a.length ? a.reduce(function (x, y) { return x + y; }, 0) / a.length : null; }
+  function validFuelDate(s, allowToday) {
+    if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    var p = s.split("-"), d = new Date(0); d.setHours(0, 0, 0, 0); d.setFullYear(+p[0], +p[1] - 1, +p[2]);
+    return d.getFullYear() === +p[0] && d.getMonth() === +p[1] - 1 && d.getDate() === +p[2] && (allowToday === false ? s < today() : s <= today());
+  }
+  function fuelId() { return "f" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+  function fuelMacro(v) {
+    var s = String(v == null ? "" : v).trim();
+    if (!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(s)) return null;
+    var n = Number(s.replace(",", ".")); return isFinite(n) && n >= 0 && n <= 100000 ? n : null;
+  }
+  function legacyFuelEntries(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw.map(function (e) {
+      if (!e || typeof e !== "object") return null;
+      var vals = [e.k, e.p, e.c, e.f].map(function (v) { var n = Number(v); return isFinite(n) && n >= 0 ? n : 0; });
+      return { id: typeof e.id === "string" && e.id ? e.id : fuelId(), n: String(e.n || "Food").slice(0, 80), k: vals[0], p: vals[1], c: vals[2], f: vals[3] };
+    }).filter(Boolean);
+  }
+  function migrateFuelState(state) {
+    var changed = false, days = state.fuelDays && typeof state.fuelDays === "object" && !Array.isArray(state.fuelDays) ? state.fuelDays : {};
+    Object.keys(days).forEach(function (d) {
+      var rec = days[d];
+      if (!validFuelDate(d, true) || !rec || !Array.isArray(rec.entries)) return;
+      var clean = legacyFuelEntries(rec.entries);
+      if (JSON.stringify(clean) !== JSON.stringify(rec.entries)) changed = true;
+      days[d] = Object.assign({}, rec, { entries: clean });
+    });
+    state.fuelDays = days;
+    var old = state.intake;
+    if (old && validFuelDate(old.date, true) && Array.isArray(old.entries) && old.entries.length && !Object.prototype.hasOwnProperty.call(days, old.date)) {
+      days[old.date] = { entries: legacyFuelEntries(old.entries) }; changed = true;
+    }
+    if (!state.fuelReconciled || typeof state.fuelReconciled !== "object" || Array.isArray(state.fuelReconciled)) { state.fuelReconciled = {}; changed = true; }
+    return changed;
+  }
 
   function loadLocal() {
     try {
@@ -364,6 +418,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       S.settings.ha = Object.assign(blank().settings.ha, (p.settings || {}).ha || {});
       S.build = Object.assign(blank().build, p.build || {});
       if (p.protein && !p.intake) { S.intake = { date: p.protein.date, entries: (p.protein.items || []).map(function (i) { return { n: i.n, k: 0, p: i.g, c: 0, f: 0 }; }) }; }
+      if (migrateFuelState(S)) { try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) {} }
+      sortHistory();
     } catch (e) {}
   }
   function save() {
@@ -374,8 +430,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
 
   // ---------- Training logic ----------
-  function lastSession(type) { for (var i = S.sessions.length - 1; i >= 0; i--) if (S.sessions[i].type === type) return S.sessions[i]; return null; }
-  function nextType() { return !S.sessions.length || S.sessions[S.sessions.length - 1].type === "B" ? "A" : "B"; }
+  function lastSession(type) { var out = null; S.sessions.forEach(function (s) { if (s.type === type && (!out || s.date >= out.date)) out = s; }); return out; }
+  function nextType() { var last = latestRecord(S.sessions); return !last || last.type === "B" ? "A" : "B"; }
   function lastEx(type, id) { var s = lastSession(type); if (!s) return null; for (var i = 0; i < s.ex.length; i++) if (s.ex[i].id === id) return s.ex[i]; return null; }
   function weekCounts() { var c = {}; S.sessions.forEach(function (s) { var k = weekKey(s.date); c[k] = (c[k] || 0) + 1; }); return c; }
   function perWeek() { return S.settings.perWeek === 3 ? 3 : 2; }
@@ -387,7 +443,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     return n;
   }
   function kgToStLb(kg) { var lb = kg * 2.20462, st = Math.floor(lb / 14), r = Math.round(lb - st * 14); if (r === 14) { st++; r = 0; } return st + " st " + r + " lb"; }
-  function curKg() { return S.weights.length ? S.weights[S.weights.length - 1].kg : 51; }
+  function curKg() { var w = latestRecord(S.weights); return w ? w.kg : 51; }
   function planEx(id) { var out = null; ["A", "B"].forEach(function (t) { PLAN[t].ex.forEach(function (e) { if (e.id === id) out = e; }); }); return out; }
 
   function draftFor(type) {
@@ -421,7 +477,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
   function recoveryLow() {
     var sk = Object.keys(S.sleep).sort().slice(-7), sv = sk.map(function (k) { return S.sleep[k]; });
-    var en = S.sessions.filter(function (s) { return s.energy; }).slice(-3).map(function (s) { return s.energy; });
+    var en = S.sessions.slice().sort(chronological).filter(function (s) { return s.energy; }).slice(-3).map(function (s) { return s.energy; });
     return sv.length >= 3 && en.length >= 2 && avg(sv) < 6 && avg(en) <= 2.5;
   }
   function hintFor(type, e) {
@@ -465,7 +521,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var c = S.settings.ha.cache; return c && c.days && c.days[d] ? c.days[d] : { busy: false, post: false, labels: [] };
   }
   function planWeek() {
-    var out = [], counts = weekCounts(), type = nextType(), last = S.sessions.length ? S.sessions[S.sessions.length - 1].date : null, now = new Date();
+    var out = [], counts = weekCounts(), type = nextType(), latest = latestRecord(S.sessions), last = latest ? latest.date : null, now = new Date();
     for (var i = 0; i < 8; i++) {
       var d = addDays(today(), i), info = dayInfo(d), wk = weekKey(d);
       if (info.busy || info.post) continue;
@@ -526,13 +582,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       var v = Number(S.sleep[d]);
       if (summaryDateOk(d) && isFinite(v) && v > 0 && (!sleepDate || d > sleepDate)) { sleepDate = d; sleepHours = v; }
     });
-    var nutritionDate = null, calories = null, protein = null, intake = S.intake;
-    if (intake && intake.date === nowDay && Array.isArray(intake.entries) && intake.entries.length) {
-      var totalsNow = intake.entries.reduce(function (t, e) {
-        t.k += isFinite(Number(e.k)) ? Number(e.k) : 0;
-        t.p += isFinite(Number(e.p)) ? Number(e.p) : 0;
-        return t;
-      }, { k: 0, p: 0 });
+    var nutritionDate = null, calories = null, protein = null, todayEntries = fuelEntriesFor(nowDay);
+    if (todayEntries.length) {
+      var totalsNow = fuelTotals(todayEntries);
       nutritionDate = nowDay; calories = Math.round(totalsNow.k); protein = Math.round(totalsNow.p * 10) / 10;
     }
     return {
@@ -726,18 +778,37 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     return t;
   }
   function perServing(t, n) { n = Math.max(1, n || 1); return { k: t.k / n, p: t.p / n, c: t.c / n, f: t.f / n }; }
-  function intakeState() { if (S.intake.date !== today()) S.intake = { date: today(), entries: [] }; return S.intake; }
-  function totals() { var t = { k: 0, p: 0, c: 0, f: 0 }; intakeState().entries.forEach(function (e) { t.k += e.k; t.p += e.p; t.c += e.c; t.f += e.f; }); return t; }
-  function tKcal() { return S.settings.kcal || Math.round((curKg() * 35 + 300) / 50) * 50; }
-  function tProt() { return S.settings.protein || Math.round(curKg() * 1.8); }
-  function updDay() { var t = totals(); S.dayLog[today()] = { k: r0(t.k), p: r0(t.p) }; }
-  function logEntry(n, m) { intakeState().entries.push({ n: n, k: r0(m.k), p: r1(m.p), c: r1(m.c), f: r1(m.f) }); updDay(); save(); }
+  function fuelEntriesFor(d) {
+    var rec = S.fuelDays && S.fuelDays[d];
+    if (rec && Array.isArray(rec.entries)) return rec.entries;
+    if (S.intake && S.intake.date === d && Array.isArray(S.intake.entries)) return S.intake.entries;
+    return [];
+  }
+  function fuelTotals(entries) { var t = { k: 0, p: 0, c: 0, f: 0 }; (entries || []).forEach(function (e) { t.k += Number(e.k) || 0; t.p += Number(e.p) || 0; t.c += Number(e.c) || 0; t.f += Number(e.f) || 0; }); return t; }
+  function fuelHasDayLog(d) { return Object.prototype.hasOwnProperty.call(S.dayLog || {}, d); }
+  function fuelNeedsReconcile(d) { return fuelHasDayLog(d) && ["keep", "replace", "itemized"].indexOf(S.fuelReconciled[d]) < 0; }
+  function fuelCanMutate(d) { return !fuelNeedsReconcile(d); }
+  function updDay(d) {
+    if (fuelHasDayLog(d) && S.fuelReconciled[d] === "keep") return;
+    if (fuelNeedsReconcile(d)) return;
+    var t = fuelTotals(fuelEntriesFor(d)); S.dayLog[d] = { k: r0(t.k), p: r0(t.p) };
+    if (S.fuelReconciled[d] !== "replace") S.fuelReconciled[d] = "itemized";
+  }
+  function logEntry(n, m, d) {
+    d = d || fuelDate || today();
+    if (!validFuelDate(d, true) || !fuelCanMutate(d)) return false;
+    var name = String(n || "").trim(), vals = [m && m.k, m && m.p, m && m.c, m && m.f].map(function (v) { var x = Number(v); return isFinite(x) && x >= 0 && x <= 100000 ? x : null; });
+    if (!name || name.length > 80 || vals.some(function (x) { return x === null; })) return false;
+    S.fuelDays[d] = S.fuelDays[d] || { entries: [] };
+    S.fuelDays[d].entries.push({ id: fuelId(), n: name, k: r0(vals[0]), p: r1(vals[1]), c: r1(vals[2]), f: r1(vals[3]) });
+    updDay(d); save(); return true;
+  }
   function macText(m) { return r0(m.k) + " kcal · P " + r0(m.p) + " · C " + r0(m.c) + " · F " + r0(m.f); }
 
   // ---------- Stats, awards, summaries ----------
   function pbEvents() {
     var best = {}, ev = [];
-    S.sessions.forEach(function (s) { s.ex.forEach(function (e) {
+    S.sessions.slice().sort(chronological).forEach(function (s) { s.ex.forEach(function (e) {
       var b = e.sets.reduce(function (m, st) { return (!m || (st.load || 0) > m.load || ((st.load || 0) === m.load && st.reps > m.reps)) ? { load: st.load || 0, reps: st.reps } : m; }, null);
       var p = best[e.id];
       if (p && (b.load > p.load || (b.load === p.load && b.reps > p.reps))) ev.push({ date: s.date });
@@ -751,7 +822,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var pbs = pbEvents().length, pt = tProt();
     var protDays = Object.keys(S.dayLog).filter(function (d) { return S.dayLog[d].p >= pt; }).length;
     var sleepGood = Object.keys(S.sleep).filter(function (d) { return S.sleep[d] >= 7; }).length;
-    var gain = S.weights.length > 1 ? S.weights[S.weights.length - 1].kg - S.weights[0].kg : 0;
+    var sortedWeights = S.weights.slice().sort(chronological), gain = sortedWeights.length > 1 ? sortedWeights[sortedWeights.length - 1].kg - sortedWeights[0].kg : 0;
     var lv4 = 0; ["A", "B"].forEach(function (t) { PLAN[t].ex.forEach(function (e) { if (stageOf(e).stage === 4) lv4++; }); });
     return [
       { id: "s1", name: "First rep", desc: "Log your first session", cur: n, max: 1 },
@@ -783,7 +854,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var inM = function (k) { return k.indexOf(ym) === 0; };
     var sl = Object.keys(S.sleep).filter(inM).map(function (k) { return S.sleep[k]; });
     var pr = Object.keys(S.dayLog).filter(inM), pt = tProt();
-    var ws = S.weights.filter(function (w) { return w.date.indexOf(ym) === 0; });
+    var ws = S.weights.filter(function (w) { return w.date.indexOf(ym) === 0; }).sort(chronological);
     return {
       label: d.toLocaleDateString("en-GB", { month: "long", year: "numeric" }), n: ss.length, sets: sets, reps: reps, vol: r0(vol),
       en: avg(ss.filter(function (s) { return s.energy; }).map(function (s) { return s.energy; })),
@@ -812,7 +883,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
 
   // ---------- Views ----------
   function statsHtml() {
-    var wc = weekCounts()[weekKey(today())] || 0, lastW = S.weights.length ? S.weights[S.weights.length - 1].kg : null;
+    var wc = weekCounts()[weekKey(today())] || 0, lastW = S.weights.length ? curKg() : null;
     return '<div class="stats"><h2>Sessions</h2><span class="count">' + S.sessions.length + '</span></div>' +
       '<div class="kpis" style="margin-top:12px"><div class="kpi"><span class="label">This week</span><b>' + wc + '/' + perWeek() + '</b></div>' +
       '<div class="kpi"><span class="label">Week streak</span><b>' + streak() + '</b></div>' +
@@ -820,7 +891,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
   function bannerText() {
     var plan = planWeek(), t = today(), cal = S.settings.ha.cache;
-    var last = S.sessions.length ? S.sessions[S.sessions.length - 1].date : null;
+    var latest = latestRecord(S.sessions), last = latest ? latest.date : null;
     if (recoveryLow()) return "Recovery is low. Keep your numbers the same as last time and prioritise sleep.";
     var p = plan.filter(function (x) { return x.date === t; })[0];
     if (p) return "Workout " + p.type + " is planned for today. Rest 60 to 90 s between sets.";
@@ -870,7 +941,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       rows += '<div class="item" style="display:grid;gap:6px"><div class="row" style="justify-content:space-between;gap:10px"><b style="min-width:0;overflow-wrap:anywhere">' + esc(e.name) + '</b><span class="pill ' + (si.stage >= 3 ? "plan" : "") + '">Stage ' + si.stage + '</span></div>' +
         '<div class="stagebar">' + bar + '</div><div class="meta">' + esc(STAGE_NAME[si.stage]) + '. ' + esc(stageAction(e, si.stage)) + '</div></div>';
     }); });
-    var first = S.sessions.length ? S.sessions[0].date : null, wk = first ? Math.floor(daysBetween(first, today()) / 7) + 1 : 1;
+    var ordered = S.sessions.slice().sort(chronological), first = ordered.length ? ordered[0].date : null, wk = first ? Math.floor(daysBetween(first, today()) / 7) + 1 : 1;
     var summary = "Week " + wk + " of your first block. Stage 1: " + counts[1] + " · Stage 2: " + counts[2] + " · Stage 3: " + counts[3] + " · Stage 4: " + counts[4] + ".";
     var note = recoveryLow() ? "Your recent sleep and energy are low, so hold at your current stage this week." :
       (wk >= 6 && counts[3] + counts[4] >= 6 ? "You have been at this a while and most moves are loaded. Start swapping in the stage 4 moves." : "Work through the stages in order. A move only advances after you log every set at the top of its range.");
@@ -918,7 +989,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
 
   function chartHtml() {
-    var w = S.weights.slice(-12);
+    var w = S.weights.slice().sort(chronological).slice(-12);
     if (w.length < 2) return '<p class="empty">Log two weigh-ins to see a trend line. Slow, steady gain of about 0.25 kg a week is a good pace.</p>';
     var W = 320, H = 130, L = 34, R = 12, T = 12, B = 22, ks = w.map(function (x) { return x.kg; });
     var lo = Math.floor((Math.min.apply(null, ks) - 0.5) * 2) / 2, hi = Math.ceil((Math.max.apply(null, ks) + 0.5) * 2) / 2;
@@ -961,6 +1032,90 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       row("Days at protein target", m.protDays + " of " + m.logged + " logged") + row("Average calories", m.kc ? r0(m.kc) + " kcal" : "--") +
       row("Weight change", m.wd === null ? "--" : (m.wd >= 0 ? "+" : "") + r1(m.wd) + " kg") + '</div>';
   }
+  function sleepRecordsHtml() {
+    var dates = Object.keys(S.sleep).sort().reverse();
+    return '<div><div class="two"><span class="field"><input id="sleep-date" type="date" max="' + today() + '" value="' + esc(sleepEditDate || today()) + '" aria-label="Sleep date"></span>' +
+      '<span class="field"><input id="sleep-hours" type="number" min="0.5" max="16" step="0.5" value="' + esc(sleepEditValue) + '" placeholder="Hours" aria-label="Hours slept"></span></div>' +
+      '<div class="record-tools"><button class="btn small primary" type="button" id="sleep-save">' + (sleepEditDate ? 'Update sleep' : 'Save sleep') + '</button>' + (sleepEditDate ? '<button class="btn small" type="button" id="sleep-cancel">Cancel</button>' : '') + '</div>' +
+      '<p class="hint">Enter 0.5–16 hours for any date up to today. Saving a date replaces only that date’s sleep entry.</p></div>' +
+      (dates.length ? '<div class="list">' + dates.map(function (d) { return '<div class="item"><div class="main">' + esc(fmtDate(d)) + '<div class="meta">' + esc(String(S.sleep[d])) + ' h</div></div><button class="btn small" type="button" data-sleep-edit="' + esc(d) + '">Edit</button><button class="btn small" type="button" data-sleep-del="' + esc(d) + '">Remove</button></div>'; }).join('') + '</div>' : '<p class="empty">No sleep records yet.</p>');
+  }
+  function weightRecordsHtml() {
+    return '<div><div class="two"><span class="field"><input id="weight-date" type="date" max="' + today() + '" value="' + esc(weightEditDate || today()) + '" aria-label="Weigh-in date"></span>' +
+      '<span class="field"><input id="w-st" inputmode="numeric" value="' + esc(weightEditSt) + '" placeholder="Stone" aria-label="Stone"></span><span class="field"><input id="w-lb" inputmode="decimal" value="' + esc(weightEditLb) + '" placeholder="Pounds" aria-label="Pounds"></span></div>' +
+      '<div class="record-tools"><button class="btn small primary" type="button" id="w-add">' + (weightEditId ? 'Update weight' : 'Save weight') + '</button>' + (weightEditId ? '<button class="btn small" type="button" id="weight-cancel">Cancel</button>' : '') + '</div>' +
+      '<p class="hint">Enter 3–40 stone and 0–13.9 lb for a date up to today. One weigh-in is kept per date.</p></div>' +
+      (S.weights.length ? '<div class="list">' + S.weights.slice().sort(chronological).reverse().map(function (w) { var key = String(w.id || w.date); return '<div class="item"><div class="main">' + esc(fmtDate(w.date)) + '<div class="meta">' + esc(kgToStLb(w.kg)) + ' · ' + w.kg.toFixed(1) + ' kg</div></div><button class="btn small" type="button" data-weight-edit="' + esc(key) + '">Edit</button><button class="btn small" type="button" data-weight-del="' + esc(key) + '">Remove</button></div>'; }).join('') + '</div>' : '<p class="empty">No weigh-ins yet.</p>');
+  }
+  function workoutFormHtml() {
+    if (!workoutDraft) return '<button class="btn small primary" type="button" id="workout-new">Add workout</button>';
+    var d = workoutDraft, exercises = d.ex.map(function (x, xi) {
+      return '<div class="record-ex"><div class="row"><b>' + esc(x.name) + '</b><button class="btn small" type="button" data-wex-del="' + xi + '">Remove exercise</button></div>' +
+        x.sets.map(function (st, si) { return '<div class="record-set"><span class="field"><input type="number" min="1" max="1000" step="1" data-wex="' + xi + '" data-wset="' + si + '" data-wfield="reps" value="' + esc(st.reps) + '" aria-label="' + esc(x.name) + ' set ' + (si + 1) + ' reps"><i>' + (x.unit === 'sec' ? 'SEC' : 'REPS') + '</i></span><span class="field"><input type="number" min="0" max="500" step="0.1" data-wex="' + xi + '" data-wset="' + si + '" data-wfield="load" value="' + esc(st.load) + '" aria-label="' + esc(x.name) + ' set ' + (si + 1) + ' kg"><i>KG</i></span><button class="btn small" type="button" data-wset-del="' + xi + '" data-wset-index="' + si + '">×</button></div>'; }).join('') +
+        '<button class="btn small" type="button" data-wset-add="' + xi + '">Add set</button></div>';
+    }).join('');
+    var options = ['<option value="">Choose exercise</option>'];
+    ['A','B'].forEach(function (t) { PLAN[t].ex.forEach(function (e) { options.push('<option value="' + esc(e.id) + '">' + esc(e.name) + '</option>'); }); });
+    return '<div class="two"><span class="field"><input id="workout-date" type="date" max="' + today() + '" value="' + esc(d.date) + '" aria-label="Workout date"></span><select id="workout-type" aria-label="Workout type"><option value="A"' + (d.type === 'A' ? ' selected' : '') + '>Workout A</option><option value="B"' + (d.type === 'B' ? ' selected' : '') + '>Workout B</option></select>' +
+      '<select id="workout-energy" aria-label="Energy"><option value="">Energy not recorded</option>' + [1,2,3,4,5].map(function (v) { return '<option value="' + v + '"' + (String(d.energy) === String(v) ? ' selected' : '') + '>' + v + ' / 5</option>'; }).join('') + '</select>' +
+      '<select id="workout-mot" aria-label="Motivation"><option value="">Motivation not recorded</option>' + [1,2,3,4,5].map(function (v) { return '<option value="' + v + '"' + (String(d.mot) === String(v) ? ' selected' : '') + '>' + v + ' / 5</option>'; }).join('') + '</select></div>' +
+      '<div class="record-tools"><select id="workout-ex-choice" aria-label="Exercise">' + options.join('') + '</select><button class="btn small" type="button" id="workout-ex-add">Add exercise</button></div>' +
+      '<div id="workout-exercises">' + (exercises || '<p class="empty">Add at least one exercise and set.</p>') + '</div>' +
+      '<div class="record-tools"><button class="btn small primary" type="button" id="workout-save">' + (workoutEditId ? 'Update workout' : 'Save workout') + '</button><button class="btn small" type="button" id="workout-cancel">Cancel</button></div><p class="hint">Reps/seconds: 1–1000. Load: 0–500 kg. Leave ratings blank if unknown. Editing preserves this workout ID; saving a new date reorders history.</p>';
+  }
+  function beginWorkoutEdit(id) {
+    var s = S.sessions.filter(function (x) { return String(x.id) === String(id); })[0]; if (!s) return;
+    workoutEditId = String(s.id); workoutDraft = { date: s.date, type: s.type, energy: s.energy == null ? '' : s.energy, mot: s.mot == null ? '' : s.mot,
+      ex: (s.ex || []).map(function (x) { return { id: x.id, name: x.name, unit: x.unit, sets: (x.sets || []).map(function (st) { return { reps: st.reps, load: st.load == null ? 0 : st.load }; }) }; }) };
+    render();
+  }
+  function beginNewWorkout() { workoutEditId = null; workoutDraft = { date: today(), type: nextType(), energy: '', mot: '', ex: [] }; render(); }
+  function validRating(v) { return v === '' || (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 5); }
+  function saveHistoricalWorkout() {
+    var d = workoutDraft; if (!d || !validRecordDate(d.date)) { toast('Choose a real date up to today'); return; }
+    if ((d.type !== 'A' && d.type !== 'B') || !validRating(d.energy) || !validRating(d.mot)) { toast('Check workout type and ratings'); return; }
+    if (!d.ex.length) { toast('Add at least one exercise'); return; }
+    var exs = [];
+    for (var i = 0; i < d.ex.length; i++) {
+      var e = d.ex[i], pe = planEx(e.id); if (!pe || !e.sets.length) { toast('Each exercise needs a set'); return; }
+      var sets = [];
+      for (var j = 0; j < e.sets.length; j++) {
+        var reps = strictNum(e.sets[j].reps), load = e.sets[j].load === '' ? 0 : strictNum(e.sets[j].load);
+        if (reps === null || reps < 1 || reps > 1000 || Math.floor(reps) !== reps || load === null || load < 0 || load > 500 || Math.round(load * 10) / 10 !== load) { toast('Check reps/seconds and load'); return; }
+        sets.push({ reps: reps, load: load });
+      }
+      exs.push({ id: pe.id, name: pe.name, unit: pe.unit, sets: sets });
+    }
+    var idx = workoutEditId ? S.sessions.findIndex(function (x) { return String(x.id) === workoutEditId; }) : -1;
+    if (workoutEditId && idx < 0) { toast('Workout no longer exists'); return; }
+    var record = { id: workoutEditId || newRecordId('s', S.sessions), date: d.date, type: d.type, energy: d.energy === '' ? null : Number(d.energy), mot: d.mot === '' ? null : Number(d.mot), ex: exs };
+    if (idx >= 0) S.sessions[idx] = record; else S.sessions.push(record);
+    sortHistory(); workoutEditId = null; workoutDraft = null; save(); checkBadges(); scheduleReconcile(); toast('Workout saved'); render();
+  }
+  function validWeightDateAndValue(date, stText, lbText) {
+    var st = strictNum(stText), lb = lbText === '' ? 0 : strictNum(lbText);
+    if (!validRecordDate(date)) return { error: 'Choose a real date up to today' };
+    if (st === null || st < 3 || st > 40 || Math.floor(st) !== st || lb === null || lb < 0 || lb >= 14 || Math.round(lb * 10) / 10 !== lb) return { error: 'Enter 3–40 stone and 0–13.9 lb' };
+    return { kg: Math.round((st * 14 + lb) / 2.20462 * 10) / 10 };
+  }
+  function upsertSleepRecord(date, hours, originalDate) {
+    var h = strictNum(hours); if (!validRecordDate(date)) return 'Choose a real date up to today';
+    if (h === null || h < 0.5 || h > 16 || Math.round(h * 2) / 2 !== h) return 'Enter sleep from 0.5 to 16 hours';
+    if (originalDate && originalDate !== date && Object.prototype.hasOwnProperty.call(S.sleep, date)) return 'Sleep is already recorded for that date. Remove it first.';
+    if (originalDate && originalDate !== date) delete S.sleep[originalDate]; S.sleep[date] = h; return null;
+  }
+  function deleteSleepRecord(date) { delete S.sleep[date]; }
+  function upsertWeightRecord(date, stText, lbText, editId) {
+    var v = validWeightDateAndValue(date, stText, lbText); if (v.error) return { error: v.error };
+    var wi = editId ? S.weights.findIndex(function (w) { return String(w.id || w.date) === String(editId); }) : -1;
+    if (editId && wi < 0) return { error: 'Weigh-in no longer exists' };
+    if (editId && S.weights.some(function (w, i) { return i !== wi && w.date === date; })) return { error: 'A weigh-in already exists for that date. Remove it first.' };
+    var id = editId ? String(S.weights[wi].id || newRecordId('w', S.weights)) : newRecordId('w', S.weights);
+    S.weights = S.weights.filter(function (w, i) { return i !== wi && w.date !== date; });
+    S.weights.push({ id: id, date: date, kg: v.kg }); sortHistory(); return { record: S.weights.filter(function (w) { return w.id === id; })[0] };
+  }
+  function deleteWeightRecord(id) { S.weights = S.weights.filter(function (w) { return String(w.id || w.date) !== String(id); }); sortHistory(); }
+  function deleteWorkoutRecord(id) { S.sessions = S.sessions.filter(function (s) { return String(s.id) !== String(id); }); sortHistory(); }
   function viewLog() {
     var h = '<div class="pad">';
     h += panel("clock", "Monthly summary", "", monthHtml());
@@ -970,22 +1125,23 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     }).join("");
     h += panel("star", "Awards", '<span class="pill">' + badgeDefs().filter(function (b) { return b.cur >= b.max; }).length + '/' + badgeDefs().length + '</span>', '<div class="badges">' + badges + '</div>');
     h += panel("moon", "Sleep", "", sleepChart());
-    h += panel("trend", "Bodyweight", "", chartHtml() +
-      '<div class="inline"><span class="field"><input id="w-st" inputmode="numeric" placeholder="8" aria-label="Stone"><i>ST</i></span><span class="field"><input id="w-lb" inputmode="decimal" placeholder="0" aria-label="Pounds"><i>LB</i></span><button class="btn small" type="button" id="w-add">Add</button></div>' +
-      (S.weights.length ? '<div class="list">' + S.weights.slice(-4).reverse().map(function (w) { return '<div class="item"><div class="main">' + esc(fmtDate(w.date)) + '</div><span class="meta">' + esc(kgToStLb(w.kg)) + ' · ' + w.kg.toFixed(1) + ' kg</span></div>'; }).join("") + '</div>' : ""));
+    h += panel("moon", "Sleep history", "", sleepRecordsHtml());
+    h += panel("trend", "Bodyweight", "", chartHtml() + weightRecordsHtml());
     h += panel("bolt", "Personal bests", "", pbHtml());
-    var en = S.sessions.filter(function (s) { return s.energy || s.mot; }).slice(-8);
+    var en = S.sessions.slice().sort(chronological).filter(function (s) { return s.energy || s.mot; }).slice(-8);
     if (en.length) {
       h += panel("trend", "Energy and motivation", "", '<div class="list">' + en.map(function (s) {
         var bar = function (v) { return '<div class="bar" style="flex:1"><span style="width:' + ((v || 0) * 20) + '%"></span></div>'; };
-        return '<div class="item" style="align-items:center"><span class="meta" style="width:74px;flex:none">' + esc(fmtDate(s.date)) + '</span>' + bar(s.energy) + bar(s.mot) + '</div>'; }).join("") + '</div><p class="hint">Left bar is energy, right bar is motivation.</p>');
+        return '<div class="item" style="align-items:center"><span class="meta" style="width:74px;flex:none">' + esc(fmtDate(s.date)) + '</span>' + bar(s.energy) + bar(s.mot) + '</div>'; }).join('') + '</div><p class="hint">Left bar is energy, right bar is motivation.</p>');
     }
-    var recent = S.sessions.slice(-8).reverse();
-    h += panel("clock", "Recent sessions", "", recent.length ? '<div class="list">' + recent.map(function (s) {
-      var sum = s.ex.map(function (e) { return esc(e.name.split(",")[0]) + " " + e.sets.map(function (x) { return x.reps; }).join("/"); }).join(" · ");
-      return '<div class="item"><div class="main"><div><b>' + esc(PLAN[s.type].name) + '</b> · ' + esc(fmtDate(s.date)) + '</div><div class="meta">' + sum + '</div></div><button class="btn small" type="button" data-del="' + s.id + '">Remove</button></div>'; }).join("") + '</div>'
-      : '<p class="empty">No sessions yet. Open Today, tick off your sets and press Log session.</p>');
-    h += panel("list", "Backup", "", '<p class="cue">Your log is stored on this device only. Export a copy now and then, and import it to restore or move to another phone. Your Home Assistant token is never included.</p><div class="seg"><button type="button" id="bk-export">Export</button><button type="button" id="bk-import">Import</button></div><input type="file" id="bk-file" accept="application/json,.json" hidden>');
+    var recent = S.sessions.slice().sort(chronological).reverse();
+    h += panel("clock", "Workout history", "", workoutFormHtml() + (recent.length ? '<div class="list">' + recent.map(function (s) {
+      var typeName = PLAN[s.type] ? PLAN[s.type].name : 'Workout ' + esc(s.type);
+      var sum = (s.ex || []).map(function (e) { return esc(e.name || e.id || 'Exercise') + ' ' + (e.sets || []).map(function (x) { return x.reps; }).join('/'); }).join(' · ');
+      return '<div class="item"><div class="main"><div><b>' + esc(typeName) + '</b> · ' + esc(fmtDate(s.date)) + '</div><div class="meta">' + sum + '</div></div><button class="btn small" type="button" data-wedit="' + esc(s.id) + '">Edit</button><button class="btn small" type="button" data-wdel="' + esc(s.id) + '">Remove</button></div>'; }).join('') + '</div>'
+      : '<p class="empty">No workouts yet.</p>'));
+    h += panel("list", "Backup", "", '<p class="cue">Your log is stored on this device only. Export a copy now and then, and import it to restore or move to another phone. Your Home Assistant token is never included. Before a confirmed restore, a token-free recovery copy is saved on this device; use Export recovery copy to download it afterward.</p><div class="seg"><button type="button" id="bk-export">Export</button><button type="button" id="bk-import">Import</button></div><button class="btn small" type="button" id="bk-export-recovery">Export recovery copy</button><input type="file" id="bk-file" accept="application/json,.json" hidden>');
+    if (pendingBackupImport) h += backupPreviewHtml();
     return h + '</div>';
   }
 
@@ -994,14 +1150,23 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     return '<div class="item"><div class="main"><b>Whole recipe</b></div><span class="meta">' + macText(t) + '</span></div><div class="item"><div class="main"><b>Per serving</b></div><span class="meta">' + macText(ps) + '</span></div>';
   }
   function viewFuel() {
-    var t = totals(), kT = tKcal(), pT = tProt(), pk = Math.min(100, r0(t.k / kT * 100)), pp = Math.min(100, r0(t.p / pT * 100)), b = S.build;
-    var h = '<div class="pad">', ent = intakeState().entries;
-    h += panel("cup", "Today", '<span class="pill ' + (t.p >= pT ? "ok dot" : "") + '">' + r0(t.k) + ' / ' + kT + ' kcal</span>',
-      '<div><div class="row" style="justify-content:space-between"><span class="label">Calories</span><span class="mac">' + r0(t.k) + ' of ' + kT + '</span></div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + kT + '" aria-valuenow="' + r0(t.k) + '"><span style="width:' + pk + '%"></span></div></div>' +
-      '<div><div class="row" style="justify-content:space-between"><span class="label">Protein</span><span class="mac">' + r0(t.p) + ' of ' + pT + ' g</span></div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + pT + '" aria-valuenow="' + r0(t.p) + '"><span style="width:' + pp + '%"></span></div></div>' +
-      '<p class="mac">Carbs ' + r0(t.c) + ' g · Fat ' + r0(t.f) + ' g</p>' +
-      (ent.length ? '<div class="list">' + ent.map(function (it, i) { return '<div class="item"><div class="main">' + esc(it.n) + '<div class="meta">' + macText(it) + '</div></div><button class="btn small" type="button" data-rm="' + i + '" aria-label="Remove ' + esc(it.n) + '">×</button></div>'; }).join("") + '</div>' : '<p class="empty">Nothing logged yet today. Log a saved meal below, or build one.</p>') +
-      '<p class="hint">Targets are estimates from your weight and a job on your feet. Adjust them under Targets.</p>');
+    if (!validFuelDate(fuelDate, true)) fuelDate = today();
+    var d = fuelDate, ent = fuelEntriesFor(d), t = fuelTotals(ent), kT = tKcal(), pT = tProt(), pk = Math.min(100, r0(t.k / kT * 100)), pp = Math.min(100, r0(t.p / pT * 100)), b = S.build;
+    var legacy = fuelNeedsReconcile(d) ? S.dayLog[d] : null;
+    var h = '<div class="pad">';
+    var decision = legacy ? '<div class="panel"><div class="body"><p class="cue"><b>Saved daily summary needs a decision.</b> ' + (ent.length ? 'Itemized entries also exist for this date.' : 'No itemized food entries are available for this date.') + ' The saved summary is preserved until you choose; totals are never silently added together.</p><p class="mac">Saved total: ' + r0(Number(legacy.k) || 0) + ' kcal · P ' + r0(Number(legacy.p) || 0) + ' g</p><div class="seg"><button type="button" data-fuel-reconcile="keep" aria-pressed="false">Keep separately</button><button type="button" data-fuel-reconcile="replace" aria-pressed="false">Replace with itemized total</button></div><p class="hint">Keep separately leaves the historical summary untouched. Replace writes the itemized sum to the daily summary after each edit.</p></div></div>' : '';
+    var reconcileNote = fuelHasDayLog(d) && S.fuelReconciled[d] === "keep" ? '<p class="hint">Saved daily summary retained separately: ' + r0(Number(S.dayLog[d].k) || 0) + ' kcal · P ' + r0(Number(S.dayLog[d].p) || 0) + ' g. Itemized total above is not combined with it.</p>' : fuelHasDayLog(d) && S.fuelReconciled[d] === "replace" ? '<p class="hint">The saved daily summary now follows the itemized total; the former summary was replaced by your choice.</p>' : '';
+    var form = '<div class="two"><span class="field"><input id="fuel-name" type="text" maxlength="80" placeholder="Food or meal" aria-label="Food or meal name"></span><span class="field"><input id="fuel-k" inputmode="decimal" placeholder="Calories" aria-label="Calories"></span><span class="field"><input id="fuel-p" inputmode="decimal" placeholder="Protein g" aria-label="Protein grams"></span><span class="field"><input id="fuel-c" inputmode="decimal" placeholder="Carbs g" aria-label="Carbohydrate grams"></span><span class="field"><input id="fuel-f" inputmode="decimal" placeholder="Fat g" aria-label="Fat grams"></span><button class="btn small primary" type="button" id="fuel-add">Add food</button></div>';
+    var itemRows = ent.length ? '<div class="list">' + ent.map(function (it) {
+      if (fuelEditId === it.id) return '<div class="item" style="display:block"><b>' + esc(it.n) + '</b><div class="two"><input data-fuel-edit="name" value="' + esc(it.n) + '" maxlength="80" aria-label="Edit food name"><input data-fuel-edit="k" inputmode="decimal" value="' + esc(it.k) + '" aria-label="Edit calories"><input data-fuel-edit="p" inputmode="decimal" value="' + esc(it.p) + '" aria-label="Edit protein grams"><input data-fuel-edit="c" inputmode="decimal" value="' + esc(it.c) + '" aria-label="Edit carbohydrate grams"><input data-fuel-edit="f" inputmode="decimal" value="' + esc(it.f) + '" aria-label="Edit fat grams"></div><button class="btn small" type="button" data-fuel-save="' + esc(it.id) + '">Save edit</button> <button class="btn small" type="button" data-fuel-cancel="1">Cancel</button></div>';
+      return '<div class="item"><div class="main"><div>' + esc(it.n) + '</div><div class="meta">' + macText(it) + '</div></div><button class="btn small" type="button" data-fuel-edit="' + esc(it.id) + '">Edit</button><button class="btn small" type="button" data-rm="' + esc(it.id) + '" aria-label="Remove ' + esc(it.n) + '">×</button></div>';
+    }).join("") + '</div>' : '<p class="empty">No itemized foods for this date yet.</p>';
+    h += panel("cup", "Fuel · " + esc(fmtDate(d)), '<span class="pill ' + (t.p >= pT ? "ok dot" : "") + '">' + r0(t.k) + ' / ' + kT + ' kcal</span>',
+      '<label class="label" for="fuel-date">Date (today or earlier)</label><input id="fuel-date" type="date" max="' + today() + '" value="' + esc(d) + '">' + decision + reconcileNote +
+      '<div><div class="row" style="justify-content:space-between"><span class="label">Itemized calories</span><span class="mac">' + r0(t.k) + ' of ' + kT + '</span></div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + kT + '" aria-valuenow="' + r0(t.k) + '"><span style="width:' + pk + '%"></span></div></div>' +
+      '<div><div class="row" style="justify-content:space-between"><span class="label">Itemized protein</span><span class="mac">' + r0(t.p) + ' of ' + pT + ' g</span></div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + pT + '" aria-valuenow="' + r0(t.p) + '"><span style="width:' + pp + '%"></span></div></div>' +
+      '<p class="mac">Carbs ' + r0(t.c) + ' g · Fat ' + r0(t.f) + ' g</p>' + itemRows + '<div class="label">Add food to ' + esc(fmtDate(d)) + '</div>' + form +
+      '<p class="hint">Itemized entries are date-specific. Navigation does not reset or rewrite saved entries.</p><p class="hint">Targets are estimates from your weight and a job on your feet. Adjust them under Targets.</p>');
     h += panel("list", "Saved meals and mixes", "", S.meals.length ? '<div class="list">' + S.meals.map(function (m) {
       var ps = perServing(sumLines(m.lines), m.servings);
       return '<div class="item" style="flex-wrap:wrap"><div class="main"><b>' + esc(m.name) + '</b><div class="meta">Per serving: ' + macText(ps) + '</div></div><div class="row" style="gap:6px"><button class="btn small" type="button" data-mlog="' + m.id + '">Log</button><button class="btn small" type="button" data-medit="' + m.id + '">Edit</button><button class="btn small" type="button" data-mdel="' + m.id + '" aria-label="Remove ' + esc(m.name) + '">×</button></div></div>'; }).join("") + '</div>'
@@ -1045,14 +1210,208 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       if (sets.length) exs.push({ id: e.id, name: e.name, unit: e.unit, sets: sets });
     });
     if (!exs.length) { toast("Tick at least one set"); return; }
-    S.sessions.push({ id: String(Date.now()), date: today(), type: type, energy: d.energy, mot: d.mot, ex: exs });
+    S.sessions.push({ id: String(Date.now()), date: today(), type: type, energy: d.energy, mot: d.mot, ex: exs }); sortHistory();
     delete S.drafts[type]; viewType = nextType(); save(); toast("Session logged"); checkBadges(); scheduleReconcile(); window.scrollTo(0, 0); render();
   }
+  var BACKUP_RECOVERY_KEY = "hermes-glute-log-recovery-v1";
+  var BACKUP_MAX_BYTES = 10 * 1024 * 1024;
+  function isRecord(x) { return !!x && typeof x === "object" && !Array.isArray(x); }
+  function validBackupId(s) { return typeof s === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(s); }
+  function validBackupDate(s) {
+    if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+    var d = new Date(s + "T00:00:00Z"); return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }
+  function backupNumber(v, min, max, label, nullable) {
+    if (nullable && (v === null || v === undefined)) return;
+    if (typeof v !== "number" || !isFinite(v) || v < min || v > max) throw new Error("Invalid " + label + " in backup.");
+  }
+  function validateBackupState(data) {
+    if (!isRecord(data) || !Array.isArray(data.sessions) || data.sessions.length > 10000) throw new Error("This file is not a supported Glute Log backup.");
+    data.sessions.forEach(function (s) {
+      if (!isRecord(s) || !validBackupId(s.id) || !validBackupDate(s.date) || (s.type !== "A" && s.type !== "B") || !Array.isArray(s.ex)) throw new Error("A workout record in this backup is invalid.");
+      if (s.energy !== undefined && s.energy !== null) backupNumber(s.energy, 1, 5, "workout energy");
+      if (s.mot !== undefined && s.mot !== null) backupNumber(s.mot, 1, 5, "workout motivation");
+      s.ex.forEach(function (e) {
+        if (!isRecord(e) || !validBackupId(e.id) || typeof e.name !== "string" || (e.unit !== "reps" && e.unit !== "sec") || !Array.isArray(e.sets)) throw new Error("A workout exercise in this backup is invalid.");
+        e.sets.forEach(function (st) {
+          if (!isRecord(st)) throw new Error("A workout set in this backup is invalid.");
+          backupNumber(st.reps, 0, 10000, "repetitions"); backupNumber(st.load === undefined ? 0 : st.load, 0, 10000, "load");
+        });
+      });
+    });
+    var arr = function (key) { if (data[key] !== undefined && (!Array.isArray(data[key]) || data[key].length > 10000)) throw new Error("Invalid " + key + " in backup."); };
+    arr("weights"); arr("meals"); arr("customIng");
+    (data.weights || []).forEach(function (w) { if (!isRecord(w) || !validBackupDate(w.date)) throw new Error("A weight record in this backup is invalid."); backupNumber(w.kg, 0.1, 1000, "weight"); });
+    (data.customIng || []).forEach(function (g) { if (!isRecord(g) || typeof g.id !== "string" || typeof g.name !== "string") throw new Error("A custom ingredient in this backup is invalid."); ["k", "p", "c", "f"].forEach(function (k) { backupNumber(g[k], 0, 100000, "ingredient nutrition"); }); });
+    (data.meals || []).forEach(function (m) {
+      if (!isRecord(m) || typeof m.id !== "string" || typeof m.name !== "string" || !Array.isArray(m.lines)) throw new Error("A saved meal in this backup is invalid.");
+      backupNumber(m.servings, 0.01, 10000, "meal servings");
+      m.lines.forEach(function (l) { if (!isRecord(l) || typeof l.id !== "string") throw new Error("A meal ingredient in this backup is invalid."); backupNumber(l.g, 0.01, 1000000, "ingredient amount"); });
+    });
+    if (data.sleep !== undefined) {
+      if (!isRecord(data.sleep)) throw new Error("Invalid sleep records in backup.");
+      Object.keys(data.sleep).forEach(function (d) { if (!validBackupDate(d)) throw new Error("A sleep date in this backup is invalid."); backupNumber(data.sleep[d], 0, 24, "sleep hours"); });
+    }
+    if (data.dayLog !== undefined) {
+      if (!isRecord(data.dayLog)) throw new Error("Invalid daily nutrition records in backup.");
+      Object.keys(data.dayLog).forEach(function (d) { var x = data.dayLog[d]; if (!validBackupDate(d) || !isRecord(x)) throw new Error("A daily nutrition record in this backup is invalid."); backupNumber(x.k, 0, 100000, "daily calories"); backupNumber(x.p, 0, 100000, "daily protein"); });
+    }
+    if (data.fuelDays !== undefined) {
+      if (!isRecord(data.fuelDays) || Object.keys(data.fuelDays).length > 10000) throw new Error("Invalid dated food records in backup.");
+      Object.keys(data.fuelDays).forEach(function (d) {
+        var rec = data.fuelDays[d];
+        if (!validBackupDate(d) || d > today() || !isRecord(rec) || !Array.isArray(rec.entries) || rec.entries.length > 10000) throw new Error("A dated food record in this backup is invalid.");
+        rec.entries.forEach(function (x) {
+          if (!isRecord(x) || (x.id !== undefined && typeof x.id !== "string") || typeof x.n !== "string") throw new Error("A dated food entry in this backup is invalid.");
+          ["k", "p", "c", "f"].forEach(function (k) { backupNumber(x[k], 0, 1000000, "dated food nutrition"); });
+        });
+      });
+    }
+    if (data.fuelReconciled !== undefined) {
+      if (!isRecord(data.fuelReconciled) || Object.keys(data.fuelReconciled).length > 10000) throw new Error("Invalid food reconciliation records in backup.");
+      Object.keys(data.fuelReconciled).forEach(function (d) {
+        if (!validBackupDate(d) || d > today() || ["keep", "replace", "itemized"].indexOf(data.fuelReconciled[d]) < 0) throw new Error("A food reconciliation record in this backup is invalid.");
+      });
+    }
+    if (data.intake !== undefined) {
+      var it = data.intake;
+      if (!isRecord(it) || typeof it.date !== "string" || (it.date && (!validBackupDate(it.date) || it.date > today())) || !Array.isArray(it.entries)) throw new Error("Invalid food log in backup.");
+      it.entries.forEach(function (x) { if (!isRecord(x) || typeof x.n !== "string") throw new Error("A food entry in this backup is invalid."); ["k", "p", "c", "f"].forEach(function (k) { backupNumber(x[k], 0, 1000000, "food nutrition"); }); });
+    }
+    if (data.protein !== undefined) {
+      if (!isRecord(data.protein) || (data.protein.date && !validBackupDate(data.protein.date)) || (data.protein.items !== undefined && !Array.isArray(data.protein.items))) throw new Error("Invalid legacy protein log in backup.");
+      (data.protein.items || []).forEach(function (i) { if (!isRecord(i) || typeof i.n !== "string") throw new Error("A legacy food record in this backup is invalid."); backupNumber(i.g, 0, 1000000, "legacy protein"); });
+    }
+    if (data.drafts !== undefined) {
+      if (!isRecord(data.drafts)) throw new Error("Invalid workout drafts in backup.");
+      Object.keys(data.drafts).forEach(function (type) {
+        var d = data.drafts[type]; if ((type !== "A" && type !== "B") || !isRecord(d) || !validBackupDate(d.date) || !isRecord(d.ex)) throw new Error("A workout draft in this backup is invalid.");
+        ["energy", "mot"].forEach(function (k) { if (d[k] !== null && d[k] !== undefined) backupNumber(d[k], 1, 5, "draft rating"); });
+        Object.keys(d.ex).forEach(function (id) { if (!Array.isArray(d.ex[id])) throw new Error("A workout draft set list is invalid."); d.ex[id].forEach(function (st) { if (!isRecord(st) || typeof st.done !== "boolean" || typeof st.reps !== "string" || typeof st.load !== "string") throw new Error("A workout draft set is invalid."); }); });
+      });
+    }
+    ["badges", "manualBusy", "pushed"].forEach(function (k) { if (data[k] !== undefined && !isRecord(data[k])) throw new Error("Invalid " + k + " in backup."); });
+    if (data.settings !== undefined) {
+      if (!isRecord(data.settings)) throw new Error("Invalid settings in backup.");
+      if (data.settings.kcal !== undefined && data.settings.kcal !== null) backupNumber(data.settings.kcal, 500, 10000, "calorie target");
+      if (data.settings.protein !== undefined && data.settings.protein !== null) backupNumber(data.settings.protein, 1, 1000, "protein target");
+      if (data.settings.perWeek !== undefined && data.settings.perWeek !== 2 && data.settings.perWeek !== 3) throw new Error("Invalid weekly target in backup.");
+      var ha = data.settings.ha;
+      if (ha !== undefined) {
+        if (!isRecord(ha)) throw new Error("Invalid Home Assistant settings in backup.");
+        ["url", "token", "kw", "target", "time"].forEach(function (k) { if (ha[k] !== undefined && typeof ha[k] !== "string") throw new Error("Invalid Home Assistant setting in backup."); });
+        if (ha.cals !== undefined && (!Array.isArray(ha.cals) || ha.cals.some(function (x) { return typeof x !== "string"; }))) throw new Error("Invalid Home Assistant calendar list in backup.");
+        if (ha.calList !== undefined && (!Array.isArray(ha.calList) || ha.calList.some(function (x) { return !isRecord(x) || typeof x.id !== "string" || typeof x.name !== "string"; }))) throw new Error("Invalid Home Assistant calendar list in backup.");
+      }
+    }
+    if (data.build !== undefined) {
+      var build = data.build;
+      if (!isRecord(build) || (build.name !== undefined && typeof build.name !== "string") || (build.editId !== undefined && build.editId !== null && typeof build.editId !== "string") || (build.servings !== undefined && typeof build.servings !== "number") || (build.lines !== undefined && !Array.isArray(build.lines))) throw new Error("Invalid meal builder in backup.");
+      (build.lines || []).forEach(function (l) { if (!isRecord(l) || typeof l.id !== "string") throw new Error("A meal builder ingredient is invalid."); backupNumber(l.g, 0.01, 1000000, "ingredient amount"); });
+    }
+    return true;
+  }
+  function prepareBackupImport(data) {
+    validateBackupState(data);
+    var b = blank(), out = b;
+    ["sessions", "weights", "drafts", "dayLog", "sleep", "meals", "customIng", "badges", "manualBusy", "pushed", "fuelDays", "fuelReconciled"].forEach(function (k) { if (data[k] !== undefined) out[k] = JSON.parse(JSON.stringify(data[k])); });
+    if (data.intake !== undefined) out.intake = JSON.parse(JSON.stringify(data.intake));
+    else if (data.protein) out.intake = { date: data.protein.date || "", entries: (Array.isArray(data.protein.items) ? data.protein.items : []).map(function (i) { return { n: String(i.n || ""), k: 0, p: Number(i.g) || 0, c: 0, f: 0 }; }) };
+    if (data.settings) {
+      ["kcal", "protein", "perWeek"].forEach(function (k) { if (data.settings[k] !== undefined) out.settings[k] = data.settings[k]; });
+      var sourceHa = data.settings.ha || {}, targetHa = out.settings.ha;
+      ["url", "kw", "cals", "calList", "target", "time", "autoPush"].forEach(function (k) { if (sourceHa[k] !== undefined) targetHa[k] = JSON.parse(JSON.stringify(sourceHa[k])); });
+      targetHa.cache = null;
+    }
+    var sourceBuild = data.build || {};
+    ["name", "servings", "lines", "editId"].forEach(function (k) { if (sourceBuild[k] !== undefined) out.build[k] = JSON.parse(JSON.stringify(sourceBuild[k])); });
+    // Apply the same non-destructive legacy intake migration to imports as to local startup.
+    migrateFuelState(out);
+    return out;
+  }
+  function backupCounts(state) {
+    var foodEntries = 0, hasCanonicalIntake = false;
+    Object.keys(state.fuelDays || {}).forEach(function (d) {
+      var day = state.fuelDays[d];
+      if (day && Array.isArray(day.entries)) { foodEntries += day.entries.length; if (state.intake && state.intake.date === d) hasCanonicalIntake = true; }
+    });
+    if (!hasCanonicalIntake && state.intake && Array.isArray(state.intake.entries)) foodEntries += state.intake.entries.length;
+    return {
+      workouts: state.sessions.length, weighIns: state.weights.length, sleepNights: Object.keys(state.sleep || {}).length,
+      foodEntries: foodEntries,
+      savedMeals: state.meals.length, customIngredients: state.customIng.length
+    };
+  }
+  function countLines(label, a, b) { return '<div class="item"><div class="main">' + label + '</div><span class="meta">Current ' + a + ' → backup ' + b + '</span></div>'; }
+  function backupPreviewHtml() {
+    if (!pendingBackupImport) return "";
+    var incoming = backupCounts(pendingBackupImport.state), current = backupCounts(S), saved = pendingBackupImport.savedAt ? new Date(pendingBackupImport.savedAt).toLocaleString("en-GB") : "not recorded";
+    return '<section class="panel" id="backup-preview" role="alertdialog" aria-labelledby="backup-preview-title" aria-describedby="backup-preview-warning"><header><h3 id="backup-preview-title">Review backup restore</h3></header><div class="body"><p class="cue">Backup saved: ' + esc(saved) + '</p><div class="list">' +
+      countLines("Workouts", current.workouts, incoming.workouts) + countLines("Weigh-ins", current.weighIns, incoming.weighIns) + countLines("Sleep records", current.sleepNights, incoming.sleepNights) + countLines("Food entries", current.foodEntries, incoming.foodEntries) + countLines("Saved meals", current.savedMeals, incoming.savedMeals) + countLines("Custom ingredients", current.customIngredients, incoming.customIngredients) +
+      '</div><p class="status err" id="backup-preview-warning">Restore replaces your current app data; it does not merge. Your current Home Assistant address and token are kept. Home Assistant sync and automatic calendar updates will be turned off.</p><div class="seg"><button type="button" id="bk-cancel">Cancel</button><button class="btn armed" type="button" id="bk-confirm">Replace this device’s data</button></div><p class="status' + (backupImportError ? ' err' : '') + '" aria-live="polite" id="backup-restore-status">' + esc(backupImportError) + '</p></div></section>';
+  }
+  function commitBackupImport(candidate) {
+    var previous = S, priorRaw, priorSummary, backupRaw, serialized, imported;
+    try { priorRaw = localStorage.getItem(STORE_KEY); priorSummary = localStorage.getItem(SUMMARY_ENABLED_KEY); }
+    catch (readError) { throw new Error("Could not read current device storage. Restore was not applied."); }
+    var currentForRecovery = JSON.parse(JSON.stringify(previous));
+    if (currentForRecovery.settings && currentForRecovery.settings.ha) { currentForRecovery.settings.ha.token = ""; currentForRecovery.settings.ha.cache = null; }
+    backupRaw = JSON.stringify({ createdAt: Date.now(), state: currentForRecovery });
+    imported = JSON.parse(JSON.stringify(candidate));
+    var localHa = previous.settings && previous.settings.ha || blank().settings.ha;
+    imported.settings.ha = Object.assign(blank().settings.ha, imported.settings.ha || {}, {
+      // Never pair the local token with an endpoint supplied by an untrusted backup.
+      token: localHa.token || "", url: localHa.url || "", cache: null, autoPush: false
+    });
+    imported.savedAt = Date.now(); serialized = JSON.stringify(imported);
+    try {
+      localStorage.setItem(BACKUP_RECOVERY_KEY, backupRaw);
+      if (localStorage.getItem(BACKUP_RECOVERY_KEY) !== backupRaw) throw new Error("Safety copy could not be verified.");
+      // Disable external summary writes before publishing the replacement state to other tabs.
+      localStorage.setItem(SUMMARY_ENABLED_KEY, "0");
+      if (localStorage.getItem(SUMMARY_ENABLED_KEY) !== "0") throw new Error("Could not verify that Home Assistant summary sync is off.");
+      localStorage.setItem(STORE_KEY, serialized);
+      if (localStorage.getItem(STORE_KEY) !== serialized) throw new Error("Restored data could not be verified in device storage.");
+      S = imported;
+      summaryEnabled = false; clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
+      clearTimeout(summaryDayTimer); summaryDayTimer = null;
+      clearTimeout(recTimer); recTimer = null; recAgain = false;
+      setSummaryStatus(summaryInFlight ? "Off after backup restore. A request already in progress may still finish; no retry will be sent." : "Off after backup restore. Re-enable explicitly if wanted.", false);
+      summaryLastJson = JSON.stringify(summaryData()); pendingBackupImport = null;
+      return true;
+    } catch (err) {
+      var rollbackOk = true;
+      try {
+        if (priorRaw === null) localStorage.removeItem(STORE_KEY); else localStorage.setItem(STORE_KEY, priorRaw);
+        if (localStorage.getItem(STORE_KEY) !== priorRaw) rollbackOk = false;
+      } catch (rollbackError) { rollbackOk = false; }
+      try {
+        if (priorSummary === null) localStorage.removeItem(SUMMARY_ENABLED_KEY); else localStorage.setItem(SUMMARY_ENABLED_KEY, priorSummary);
+        if (localStorage.getItem(SUMMARY_ENABLED_KEY) !== priorSummary) rollbackOk = false;
+      } catch (summaryRollbackError) { rollbackOk = false; }
+      S = previous;
+      throw new Error((err && err.message ? err.message : "Storage failed.") + (rollbackOk ? " Restore was not applied; current data was rolled back. A token-free safety copy remains when storage allowed it." : " Restore could not be verified and storage rollback failed. Keep this page open; export any accessible data before reloading. The token-free safety copy may help recovery."));
+    }
+  }
+  function cancelBackupImport() { pendingBackupImport = null; render(); }
   function exportData() {
     var copy = JSON.parse(JSON.stringify(S)); copy.settings.ha.token = ""; copy.settings.ha.cache = null;
     var blob = new Blob([JSON.stringify(copy, null, 2)], { type: "application/json" }), a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = "hermes-glute-log-" + today() + ".json"; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500); toast("Backup exported");
+  }
+  function exportRecoveryData() {
+    try {
+      var raw = localStorage.getItem(BACKUP_RECOVERY_KEY);
+      if (!raw) { toast("No recovery copy yet"); return; }
+      var recovery = JSON.parse(raw);
+      if (!isRecord(recovery) || !isRecord(recovery.state) || !Array.isArray(recovery.state.sessions)) throw new Error("Invalid recovery copy.");
+      var copy = JSON.parse(JSON.stringify(recovery.state));
+      if (copy.settings && copy.settings.ha) { copy.settings.ha.token = ""; copy.settings.ha.cache = null; }
+      var blob = new Blob([JSON.stringify(copy, null, 2)], { type: "application/json" }), a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = "hermes-glute-log-recovery-" + today() + ".json"; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500); toast("Recovery copy exported");
+    } catch (err) { toast("Could not export recovery copy"); }
   }
 
   document.getElementById("tabs").addEventListener("click", function (e) {
@@ -1083,6 +1442,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   view.addEventListener("input", function (e) {
     var inp = e.target, row = inp.closest(".set"), id = inp.id;
     if (row && inp.dataset.f) { draftFor(viewType).ex[row.dataset.ex][+row.dataset.i][inp.dataset.f] = inp.value; save(); return; }
+    if (inp.dataset.wex !== undefined && inp.dataset.wfield) { workoutDraft.ex[+inp.dataset.wex].sets[+inp.dataset.wset][inp.dataset.wfield] = inp.value; return; }
+    if (inp.id === "workout-date") { workoutDraft.date = inp.value; return; }
     var h = S.settings.ha;
     if (id === "ha-url") { h.url = inp.value.trim(); save(); }
     else if (id === "ha-token") { h.token = inp.value.trim(); save(); }
@@ -1095,6 +1456,14 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   });
   view.addEventListener("change", function (e) {
     var t = e.target, h = S.settings.ha;
+    if (t.id === "fuel-date") {
+      if (!validFuelDate(t.value, true)) { toast("Choose a real date no later than today"); render(); return; }
+      fuelDate = t.value; fuelEditId = null; render(); return;
+    }
+    if (workoutDraft && t.id === "workout-date") { workoutDraft.date = t.value; return; }
+    if (workoutDraft && t.id === "workout-type") { workoutDraft.type = t.value; return; }
+    if (workoutDraft && t.id === "workout-energy") { workoutDraft.energy = t.value; return; }
+    if (workoutDraft && t.id === "workout-mot") { workoutDraft.mot = t.value; return; }
     if (t.id === "ha-summary-enabled") {
       summaryEnabled = !!t.checked;
       try { localStorage.setItem(SUMMARY_ENABLED_KEY, summaryEnabled ? "1" : "0"); } catch (err) { summaryEnabled = false; }
@@ -1106,17 +1475,24 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       return;
     }
     if (t.id === "bk-file" && t.files[0]) {
-      var rd = new FileReader();
+      var file = t.files[0], rd;
+      function fileFailed(message) { pendingBackupImport = null; backupImportError = ""; t.value = ""; toast(message); }
+      if (file.size > BACKUP_MAX_BYTES) { fileFailed("Backup is too large (10 MB limit)"); return; }
+      try { rd = new FileReader(); } catch (err) { fileFailed("This browser could not open the backup file. Your current data is unchanged."); return; }
       rd.onload = function () {
         try {
-          var data = JSON.parse(rd.result); if (!data || !Array.isArray(data.sessions)) throw new Error("bad");
-          stopSummarySyncForImport();
-          var keep = S.settings.ha, b = blank(); S = Object.assign(b, data);
-          S.settings = Object.assign(b.settings, data.settings || {}); S.settings.ha = Object.assign(blank().settings.ha, (data.settings || {}).ha || {}, { token: keep.token, url: keep.url || ((data.settings || {}).ha || {}).url || "" });
-          S.build = Object.assign(blank().build, data.build || {}); save(); toast("Backup restored; summary sync is off. Re-enable it manually if wanted."); render();
-        } catch (err) { toast("That file is not a backup"); }
+          var data = JSON.parse(String(rd.result));
+          var candidate = prepareBackupImport(data);
+          pendingBackupImport = { state: candidate, savedAt: Number(data.savedAt) || 0 };
+          backupImportError = ""; render();
+          var preview = document.getElementById("backup-preview"); if (preview) preview.scrollIntoView({ block: "center" });
+        } catch (err) { fileFailed(err && err.message ? err.message : "This file could not be read as a Glute Log backup."); }
+        t.value = "";
       };
-      rd.readAsText(t.files[0]); return;
+      rd.onerror = function () { fileFailed("Could not read that backup file. Your current data is unchanged."); };
+      rd.onabort = function () { fileFailed("Backup reading was cancelled. Your current data is unchanged."); };
+      try { rd.readAsText(file); } catch (err) { fileFailed("Could not read that backup file. Your current data is unchanged."); }
+      return;
     }
     if (t.dataset.cal !== undefined) { var i = h.cals.indexOf(t.dataset.cal); if (t.checked && i < 0) h.cals.push(t.dataset.cal); if (!t.checked && i >= 0) h.cals.splice(i, 1); save(); }
     else if (t.id === "ha-target") { h.target = t.value; save(); scheduleReconcile(); }
@@ -1125,6 +1501,42 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   });
   view.addEventListener("click", function (e) {
     var t = e.target;
+    var recon = t.closest("[data-fuel-reconcile]");
+    if (recon) {
+      if (!fuelNeedsReconcile(fuelDate)) return;
+      S.fuelReconciled[fuelDate] = recon.dataset.fuelReconcile;
+      if (S.fuelReconciled[fuelDate] === "replace") updDay(fuelDate);
+      save(); render(); return;
+    }
+    if (t.closest("#fuel-add")) {
+      var nmFuel = document.getElementById("fuel-name").value.trim(), valsFuel = ["fuel-k", "fuel-p", "fuel-c", "fuel-f"].map(function (id) { return fuelMacro(document.getElementById(id).value); });
+      if (!nmFuel || nmFuel.length > 80 || valsFuel.some(function (v) { return v === null; })) { toast("Enter a food name and valid non-negative macros"); return; }
+      if (!logEntry(nmFuel, { k: valsFuel[0], p: valsFuel[1], c: valsFuel[2], f: valsFuel[3] }, fuelDate)) { toast("Choose how to reconcile the saved daily total first"); return; }
+      fuelEditId = null; toast("Food saved for " + fmtDate(fuelDate)); render(); return;
+    }
+    var editFuel = t.closest("[data-fuel-edit]");
+    if (editFuel && editFuel.tagName === "BUTTON") { fuelEditId = editFuel.dataset.fuelEdit; render(); return; }
+    if (t.closest("[data-fuel-cancel]")) { fuelEditId = null; render(); return; }
+    var saveFuel = t.closest("[data-fuel-save]");
+    if (saveFuel) {
+      if (!fuelCanMutate(fuelDate)) { toast("Choose how to reconcile the saved daily total first"); return; }
+      var editRow = saveFuel.closest(".item"), newName = editRow.querySelector('[data-fuel-edit="name"]').value.trim();
+      var newVals = ["k", "p", "c", "f"].map(function (key) { return fuelMacro(editRow.querySelector('[data-fuel-edit="' + key + '"]').value); });
+      if (!newName || newName.length > 80 || newVals.some(function (v) { return v === null; })) { toast("Enter a food name and valid non-negative macros"); return; }
+      var updateList = fuelEntriesFor(fuelDate), updateEntry = updateList.filter(function (x) { return x.id === saveFuel.dataset.fuelSave; })[0];
+      if (!updateEntry) { toast("That food entry was not found"); return; }
+      updateEntry.n = newName; updateEntry.k = r0(newVals[0]); updateEntry.p = r1(newVals[1]); updateEntry.c = r1(newVals[2]); updateEntry.f = r1(newVals[3]);
+      S.fuelDays[fuelDate] = { entries: updateList }; fuelEditId = null; updDay(fuelDate); save(); toast("Food updated"); render(); return;
+    }
+    if (t.closest("#bk-cancel")) { backupImportError = ""; cancelBackupImport(); return; }
+    if (t.closest("#bk-confirm")) {
+      if (!pendingBackupImport) return;
+      try {
+        commitBackupImport(pendingBackupImport.state); backupImportError = ""; render();
+        toast("Backup restored; HA sync is off");
+      } catch (err) { backupImportError = err && err.message ? err.message : "Restore failed. Your current data was not intentionally changed."; render(); }
+      return;
+    }
     var chk = t.closest('button[data-f="done"]');
     if (chk) {
       var row = chk.closest(".set"), d = draftFor(viewType), arr = d.ex[row.dataset.ex], s = arr[+row.dataset.i];
@@ -1157,19 +1569,59 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       queueSummarySync(summaryData()); return;
     }
     if (t.closest("#ha-push")) { reconcile(false); return; }
-    if (t.closest("#w-add")) {
-      var st = num(document.getElementById("w-st").value), lb = num(document.getElementById("w-lb").value) || 0;
-      if (st === null || st < 3 || st > 40) { toast("Enter your weight in stone"); return; }
-      S.weights = S.weights.filter(function (w) { return w.date !== today(); });
-      S.weights.push({ date: today(), kg: Math.round((st * 14 + lb) / 2.20462 * 10) / 10 }); save(); toast("Weight saved"); checkBadges(); render(); return;
+    if (t.closest("#sleep-save")) {
+      var sd = document.getElementById("sleep-date").value, result = upsertSleepRecord(sd, document.getElementById("sleep-hours").value, sleepEditDate);
+      if (result) { toast(result); return; }
+      sleepEditDate = null; sleepEditValue = ""; save(); checkBadges(); toast("Sleep saved"); render(); return;
     }
+    if (t.closest("#sleep-cancel")) { sleepEditDate = null; sleepEditValue = ""; render(); return; }
+    var se = t.closest("[data-sleep-edit]");
+    if (se) { sleepEditDate = se.dataset.sleepEdit; sleepEditValue = String(S.sleep[sleepEditDate]); render(); return; }
+    var sdel = t.closest("[data-sleep-del]");
+    if (sdel) { if (sdel.dataset.armed) { deleteSleepRecord(sdel.dataset.sleepDel); if (sleepEditDate === sdel.dataset.sleepDel) { sleepEditDate = null; sleepEditValue = ""; } save(); render(); } else { sdel.dataset.armed = "1"; sdel.textContent = "Sure?"; sdel.classList.add("armed"); } return; }
+    if (t.closest("#w-add")) {
+      var wd = document.getElementById("weight-date").value, wr = upsertWeightRecord(wd, document.getElementById("w-st").value, document.getElementById("w-lb").value, weightEditId);
+      if (wr.error) { toast(wr.error); return; }
+      weightEditId = null; weightEditDate = null; weightEditSt = ""; weightEditLb = ""; save(); checkBadges(); toast("Weight saved"); render(); return;
+    }
+    if (t.closest("#weight-cancel")) { weightEditId = null; weightEditDate = null; weightEditSt = ""; weightEditLb = ""; render(); return; }
+    var we = t.closest("[data-weight-edit]");
+    if (we) {
+      var oldW = S.weights.filter(function (w) { return String(w.id || w.date) === we.dataset.weightEdit; })[0];
+      if (oldW) { weightEditId = String(oldW.id || oldW.date); weightEditDate = oldW.date; var totalLb = oldW.kg * 2.20462; weightEditSt = String(Math.floor(totalLb / 14)); weightEditLb = (Math.round((totalLb - Number(weightEditSt) * 14) * 10) / 10).toFixed(1); render(); }
+      return;
+    }
+    var wdel = t.closest("[data-weight-del]");
+    if (wdel) { if (wdel.dataset.armed) { deleteWeightRecord(wdel.dataset.weightDel); if (weightEditId === wdel.dataset.weightDel) { weightEditId = null; weightEditDate = null; weightEditSt = ""; weightEditLb = ""; } sortHistory(); save(); render(); } else { wdel.dataset.armed = "1"; wdel.textContent = "Sure?"; wdel.classList.add("armed"); } return; }
+    if (t.closest("#workout-new")) { beginNewWorkout(); return; }
+    if (t.closest("#workout-cancel")) { workoutDraft = null; workoutEditId = null; render(); return; }
+    if (t.closest("#workout-save")) { saveHistoricalWorkout(); return; }
+    var wedit = t.closest("[data-wedit]"); if (wedit) { beginWorkoutEdit(wedit.dataset.wedit); return; }
+    var wdelete = t.closest("[data-wdel]");
+    if (wdelete) { if (wdelete.dataset.armed) { deleteWorkoutRecord(wdelete.dataset.wdel); if (workoutEditId === wdelete.dataset.wdel) { workoutDraft = null; workoutEditId = null; } save(); render(); scheduleReconcile(); } else { wdelete.dataset.armed = "1"; wdelete.textContent = "Sure?"; wdelete.classList.add("armed"); } return; }
+    if (t.closest("#workout-ex-add")) {
+      var exid = document.getElementById("workout-ex-choice").value, def = planEx(exid);
+      if (!def) { toast("Choose an exercise first"); return; }
+      if (workoutDraft.ex.some(function (x) { return x.id === exid; })) { toast("That exercise is already listed"); return; }
+      workoutDraft.ex.push({ id: def.id, name: def.name, unit: def.unit, sets: [{ reps: "", load: "0" }] }); render(); return;
+    }
+    var xdel = t.closest("[data-wex-del]"); if (xdel) { workoutDraft.ex.splice(+xdel.dataset.wexDel, 1); render(); return; }
+    var addSet = t.closest("[data-wset-add]"); if (addSet) { workoutDraft.ex[+addSet.dataset.wsetAdd].sets.push({ reps: "", load: "0" }); render(); return; }
+    var delSet = t.closest("[data-wset-del]"); if (delSet) { workoutDraft.ex[+delSet.dataset.wsetDel].sets.splice(+delSet.dataset.wsetIndex, 1); render(); return; }
     if (t.closest("#bk-export")) { exportData(); return; }
+    if (t.closest("#bk-export-recovery")) { exportRecoveryData(); return; }
     if (t.closest("#bk-import")) { document.getElementById("bk-file").click(); return; }
     var del = t.closest("[data-del]");
     if (del) { if (del.dataset.armed) { S.sessions = S.sessions.filter(function (s) { return s.id !== del.dataset.del; }); save(); render(); } else { del.dataset.armed = "1"; del.textContent = "Sure?"; del.classList.add("armed"); } return; }
-    var rm = t.closest("[data-rm]"); if (rm) { intakeState().entries.splice(+rm.dataset.rm, 1); updDay(); save(); render(); return; }
+    var rm = t.closest("[data-rm]");
+    if (rm) {
+      if (!fuelCanMutate(fuelDate)) { toast("Choose how to reconcile the saved daily total first"); return; }
+      var removeList = fuelEntriesFor(fuelDate), removeAt = removeList.findIndex(function (x) { return x.id === rm.dataset.rm; });
+      if (removeAt >= 0) { removeList.splice(removeAt, 1); S.fuelDays[fuelDate] = { entries: removeList }; updDay(fuelDate); save(); render(); }
+      return;
+    }
     var mlog = t.closest("[data-mlog]");
-    if (mlog) { var m = S.meals.filter(function (x) { return x.id === mlog.dataset.mlog; })[0]; if (m) { logEntry(m.name, perServing(sumLines(m.lines), m.servings)); toast("Logged " + m.name); checkBadges(); render(); } return; }
+    if (mlog) { var m = S.meals.filter(function (x) { return x.id === mlog.dataset.mlog; })[0]; if (m) { if (!logEntry(m.name, perServing(sumLines(m.lines), m.servings), fuelDate)) toast("Choose how to reconcile the saved daily total first"); else { toast("Logged " + m.name + " · " + fmtDate(fuelDate)); checkBadges(); render(); } } return; }
     var medit = t.closest("[data-medit]");
     if (medit) { var me = S.meals.filter(function (x) { return x.id === medit.dataset.medit; })[0]; if (me) { S.build = { name: me.name, servings: me.servings, lines: me.lines.map(function (l) { return { id: l.id, g: l.g }; }), editId: me.id }; save(); render(); window.scrollTo(0, 0); } return; }
     var mdel = t.closest("[data-mdel]");
@@ -1179,7 +1631,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       var g = num(document.getElementById("b-g").value); if (g === null || g <= 0) { toast("Enter an amount in grams"); return; }
       S.build.lines.push({ id: document.getElementById("b-ing").value, g: g }); save(); render(); return;
     }
-    if (t.closest("#b-log")) { if (!S.build.lines.length) { toast("Add an ingredient first"); return; } logEntry(S.build.name || "Custom meal", perServing(sumLines(S.build.lines), S.build.servings)); toast("Logged 1 serving"); checkBadges(); render(); return; }
+    if (t.closest("#b-log")) { if (!S.build.lines.length) { toast("Add an ingredient first"); return; } if (!logEntry(S.build.name || "Custom meal", perServing(sumLines(S.build.lines), S.build.servings), fuelDate)) { toast("Choose how to reconcile the saved daily total first"); return; } toast("Logged 1 serving · " + fmtDate(fuelDate)); checkBadges(); render(); return; }
     if (t.closest("#b-save")) {
       if (!S.build.lines.length) { toast("Add an ingredient first"); return; }
       var meal = { id: S.build.editId || "m" + Date.now(), name: (S.build.name || "My meal").slice(0, 40), servings: Math.max(1, S.build.servings || 1), lines: S.build.lines.map(function (l) { return { id: l.id, g: l.g }; }) };
