@@ -770,6 +770,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
 
   // ---------- Nutrition ----------
+  function tKcal() { return S.settings.kcal || Math.round((curKg() * 35 + 300) / 50) * 50; }
+  function tProt() { return S.settings.protein || Math.round(curKg() * 1.8); }
   function allIng() { return DEFAULT_ING.concat(S.customIng); }
   function ingById(id) { var a = allIng(); for (var i = 0; i < a.length; i++) if (a[i].id === id) return a[i]; return null; }
   function sumLines(lines) {
