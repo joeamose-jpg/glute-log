@@ -319,6 +319,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   ];
   var REST_SECONDS = 75;
   var STORE_KEY = "hermes-glute-log-v1";
+  var SUMMARY_SOURCE_KEY = "hermes-glute-summary-source-v1";
+  var SUMMARY_ENABLED_KEY = "hermes-glute-summary-enabled-v1";
+  var SUMMARY_UPDATED_KEY = "hermes-glute-summary-updated-v1";
 
   // ---------- State ----------
   function blank() {
@@ -334,6 +337,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   var tab = "today", viewType = null, monthSel = 0;
   var restEnd = 0, restTimer = null;
   var haMsg = "", haErr = false, haBusy = false, haOpen = true;
+  var summaryEnabled = false, summaryMsg = "", summaryErr = false, summaryTimer = null, summaryDayTimer = null;
+  var summaryInFlight = false, summaryPending = null, summaryActiveJson = null, summaryLastJson = null, summaryLastUpdatedMs = 0, summaryDayKey = null;
 
   function pad2(n) { return (n < 10 ? "0" : "") + n; }
   function ymd(d) { return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()); }
@@ -361,7 +366,12 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       if (p.protein && !p.intake) { S.intake = { date: p.protein.date, entries: (p.protein.items || []).map(function (i) { return { n: i.n, k: 0, p: i.g, c: 0, f: 0 }; }) }; }
     } catch (e) {}
   }
-  function save() { S.savedAt = Date.now(); try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) {} }
+  function save() {
+    S.savedAt = Date.now(); try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) {}
+    var current = JSON.stringify(summaryData());
+    if (summaryLastJson !== null && current !== summaryLastJson && summaryOptedIn()) scheduleSummarySync();
+    summaryLastJson = current;
+  }
 
   // ---------- Training logic ----------
   function lastSession(type) { for (var i = S.sessions.length - 1; i >= 0; i--) if (S.sessions[i].type === type) return S.sessions[i]; return null; }
@@ -474,12 +484,160 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     opts = opts || {}; opts.headers = { "Authorization": "Bearer " + h.token, "Content-Type": "application/json" };
     return fetch(h.url.replace(/\/+$/, "") + path, opts).then(function (r) {
       if (r.status === 401) throw new Error("Home Assistant rejected the token (401).");
+      if (r.status === 409 && path === "/api/glute_log_health/summary") throw new Error("Home Assistant rejected this summary (409 conflict). No overwrite was applied; sync again after resolving the conflict.");
       if (!r.ok) throw new Error("Home Assistant replied " + r.status + ".");
       return r.text().then(function (t) {
         if (!t) return {};
         try { return JSON.parse(t); } catch (e) { throw new Error("Home Assistant did not return calendar data (got " + (r.headers.get("content-type") || "an unknown reply") + "). The address may point at a proxy or login page."); }
       });
     }, function () { throw new Error("Could not reach Home Assistant. Check the address is https, that you are online, and that CORS allows this site."); });
+  }
+  function summaryDateOk(s) { if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false; var d = new Date(s + "T00:00:00Z"); return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s; }
+  function summaryOptedIn() {
+    var optedIn = false;
+    try { optedIn = localStorage.getItem(SUMMARY_ENABLED_KEY) === "1"; } catch (e) {}
+    summaryEnabled = optedIn;
+    if (!optedIn) { clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null; }
+    return optedIn;
+  }
+  function stopSummarySyncForImport() {
+    summaryEnabled = false; clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
+    try { localStorage.setItem(SUMMARY_ENABLED_KEY, "0"); } catch (e) {}
+    setSummaryStatus(summaryInFlight ? "Off after backup import. A request already in progress may still finish; no retry will be sent." : "Off after backup import. Re-enable explicitly if you want sync.", false);
+  }
+  function handleSummaryStorage(event) {
+    if (event && event.key !== null && event.key !== SUMMARY_ENABLED_KEY) return;
+    var wasEnabled = summaryEnabled;
+    summaryOptedIn();
+    var checkbox = document.getElementById("ha-summary-enabled");
+    if (checkbox) checkbox.checked = summaryEnabled;
+    if (!summaryEnabled) setSummaryStatus(summaryInFlight ? "Off in another tab. A request already in progress may still finish; no retry will be sent." : "Off in another tab. Nothing is sent.", false);
+    else if (!wasEnabled) { setSummaryStatus("Enabled in another tab. A fresh summary sync will run shortly.", false); requestFreshSummarySync(); }
+  }
+  function summaryData() {
+    var nowDay = today(), currentWeek = weekKey(nowDay), latest = null, count = 0;
+    S.sessions.forEach(function (s) {
+      if (!s || (s.type !== "A" && s.type !== "B") || !summaryDateOk(s.date)) return;
+      if (weekKey(s.date) === currentWeek) count++;
+      if (!latest || s.date >= latest.date) latest = s;
+    });
+    var sleepDate = null, sleepHours = null;
+    Object.keys(S.sleep || {}).sort().forEach(function (d) {
+      var v = Number(S.sleep[d]);
+      if (summaryDateOk(d) && isFinite(v) && v > 0 && (!sleepDate || d > sleepDate)) { sleepDate = d; sleepHours = v; }
+    });
+    var nutritionDate = null, calories = null, protein = null, intake = S.intake;
+    if (intake && intake.date === nowDay && Array.isArray(intake.entries) && intake.entries.length) {
+      var totalsNow = intake.entries.reduce(function (t, e) {
+        t.k += isFinite(Number(e.k)) ? Number(e.k) : 0;
+        t.p += isFinite(Number(e.p)) ? Number(e.p) : 0;
+        return t;
+      }, { k: 0, p: 0 });
+      nutritionDate = nowDay; calories = Math.round(totalsNow.k); protein = Math.round(totalsNow.p * 10) / 10;
+    }
+    return {
+      last_workout_date: latest ? latest.date : null,
+      last_workout_type: latest ? latest.type : null,
+      workouts_this_week: Math.max(0, Math.floor(count)),
+      workout_goal: perWeek() === 3 ? 3 : 2,
+      sleep_date: sleepDate,
+      sleep_hours: sleepHours,
+      nutrition_date: nutritionDate,
+      calories: calories,
+      protein: protein
+    };
+  }
+  function summaryPayload(sourceId, updatedAt, data) {
+    return { version: 1, source_id: sourceId, updated_at: updatedAt, data: {
+      last_workout_date: data.last_workout_date, last_workout_type: data.last_workout_type,
+      workouts_this_week: data.workouts_this_week, workout_goal: data.workout_goal,
+      sleep_date: data.sleep_date, sleep_hours: data.sleep_hours, nutrition_date: data.nutrition_date,
+      calories: data.calories, protein: data.protein
+    } };
+  }
+  function setSummaryStatus(msg, err) {
+    summaryMsg = msg; summaryErr = !!err;
+    var el = document.getElementById("ha-summary-status");
+    if (el) { el.textContent = msg; el.className = "status" + (err ? " err" : ""); }
+  }
+  function summarySecure() {
+    if (!window.isSecureContext || location.protocol !== "https:") return false;
+    try { var u = new URL(S.settings.ha.url); return u.protocol === "https:" && !u.username && !u.password; } catch (e) { return false; }
+  }
+  function getSummarySourceId() {
+    var existing = localStorage.getItem(SUMMARY_SOURCE_KEY); if (existing) return existing;
+    var c = window.crypto, id;
+    if (!c) throw new Error("This browser cannot create a secure device ID.");
+    if (typeof c.randomUUID === "function") id = c.randomUUID();
+    else if (typeof c.getRandomValues === "function") {
+      var b = new Uint8Array(16); c.getRandomValues(b); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+      var h = Array.prototype.map.call(b, function (x) { return ("0" + x.toString(16)).slice(-2); }).join("");
+      id = h.slice(0, 8) + "-" + h.slice(8, 12) + "-" + h.slice(12, 16) + "-" + h.slice(16, 20) + "-" + h.slice(20);
+    } else throw new Error("This browser cannot create a secure device ID.");
+    localStorage.setItem(SUMMARY_SOURCE_KEY, id); return id;
+  }
+  function nextSummaryTimestamp() {
+    var stored = 0, now = Date.now(); try { stored = Number(localStorage.getItem(SUMMARY_UPDATED_KEY)) || 0; } catch (e) {}
+    summaryLastUpdatedMs = Math.max(now, stored, summaryLastUpdatedMs) + 1;
+    try { localStorage.setItem(SUMMARY_UPDATED_KEY, String(summaryLastUpdatedMs)); } catch (e) {}
+    return new Date(summaryLastUpdatedMs).toISOString();
+  }
+  function scheduleSummarySync() {
+    if (!summaryOptedIn()) return;
+    clearTimeout(summaryTimer);
+    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryOptedIn()) queueSummarySync(summaryData()); }, 700);
+  }
+  function requestFreshSummarySync() {
+    if (!summaryOptedIn()) return;
+    clearTimeout(summaryTimer);
+    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryOptedIn()) queueSummarySync(summaryData()); }, 500);
+  }
+  function scheduleSummaryDateRefresh() {
+    clearTimeout(summaryDayTimer);
+    var next = new Date(); next.setHours(24, 0, 1, 0);
+    summaryDayTimer = setTimeout(function () { summaryDayTimer = null; refreshSummaryDate(); }, Math.max(1000, next.getTime() - Date.now()));
+  }
+  function refreshSummaryDate() {
+    var currentDay = today();
+    if (summaryDayKey !== currentDay) {
+      summaryDayKey = currentDay;
+      render();
+      var current = JSON.stringify(summaryData());
+      if (current !== summaryLastJson) {
+        summaryLastJson = current;
+        if (summaryOptedIn()) scheduleSummarySync();
+      }
+    }
+    scheduleSummaryDateRefresh();
+  }
+  function onSummaryResume() {
+    if (document.visibilityState === "hidden") return;
+    refreshSummaryDate();
+    requestFreshSummarySync();
+  }
+  function queueSummarySync(data) {
+    if (!summaryOptedIn()) return;
+    if (!summarySecure()) { setSummaryStatus("Enable only over HTTPS, with an HTTPS Home Assistant address.", true); return; }
+    var dataJson = JSON.stringify(data);
+    if (summaryInFlight) {
+      if (dataJson === summaryActiveJson) { summaryPending = null; return; }
+      if (summaryPending && dataJson === JSON.stringify(summaryPending)) return;
+      summaryPending = data; setSummaryStatus("Summary update queued…", false); return;
+    }
+    summaryInFlight = true; summaryActiveJson = dataJson;
+    var payload;
+    try { payload = summaryPayload(getSummarySourceId(), nextSummaryTimestamp(), data); }
+    catch (e) { summaryInFlight = false; summaryActiveJson = null; setSummaryStatus(e.message || "Secure device ID unavailable.", true); return; }
+    if (!summaryOptedIn()) { summaryInFlight = false; summaryActiveJson = null; return; }
+    setSummaryStatus("Syncing private summary…", false);
+    haFetch("/api/glute_log_health/summary", { method: "POST", body: JSON.stringify(payload) })
+      .then(function () { if (summaryOptedIn()) setSummaryStatus("Summary synced at " + hm(new Date()) + ".", false); })
+      .catch(function (e) { if (summaryOptedIn()) setSummaryStatus(e.message + " It will retry after a later summary change or manual sync.", true); })
+      .then(function () {
+        summaryInFlight = false; summaryActiveJson = null;
+        if (!summaryOptedIn()) { summaryPending = null; return; }
+        if (summaryPending) { var next = summaryPending; summaryPending = null; queueSummarySync(next); }
+      });
   }
   function setHa(msg, err) { haMsg = msg; haErr = !!err; var el = document.getElementById("ha-status"); if (el) { el.textContent = msg; el.className = "status" + (err ? " err" : ""); } }
   function syncCalendar(quiet) {
@@ -752,6 +910,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       '<div><div class="label" style="margin-bottom:6px">Calendars that hold your shifts</div>' + cals + '</div>' +
       '<div class="two"><div><div class="label" style="margin-bottom:6px">Add sessions to</div><select id="ha-target" aria-label="Calendar to add sessions to">' + tgt + '</select></div><div><div class="label" style="margin-bottom:6px">Session time</div><span class="field"><input id="ha-time" type="time" value="' + esc(h.time) + '"></span></div></div>' +
       '<label class="check"><input type="checkbox" id="ha-auto"' + (h.autoPush ? " checked" : "") + '>Keep this calendar up to date automatically</label><p class="hint">Adds, moves and removes only events named Workout A (home) or Workout B (home) in that calendar, whenever your shifts or sessions change while the app is open. Your shift calendar is never changed.</p><button class="btn small" type="button" id="ha-push">Update calendar now</button>' +
+      '<section><div class="label">Private health summary sync</div><label class="check"><input type="checkbox" id="ha-summary-enabled"' + (summaryEnabled ? " checked" : "") + '>Allow workout, sleep and nutrition summary sync</label><p class="hint">Off by default. When enabled, this browser sends only your last workout date and type, this week’s workout count and goal, latest sleep date and hours, and today’s calories and protein to this Home Assistant when the app opens, resumes, or the summary changes. Private GitHub check-ins require the Home Assistant integration to be separately enabled in its configuration; only then is the summary sent to your private repository and made available to Toqi. GitHub keeps previous versions, and all Home Assistant users may be able to see the summary. Turn this checkbox off to stop browser-to-Home-Assistant sends; turn off the separate Home Assistant integration option to stop private-repository check-ins. This does not upload your full workout or food history, and your token is never backed up. Your device ID is stored separately on this phone and is not included in app backups.</p><button class="btn small" type="button" id="ha-summary-sync">Sync summary now</button><p class="status' + (summaryErr ? " err" : "") + '" id="ha-summary-status">' + esc(summaryMsg || (summaryEnabled ? "Enabled. A fresh summary sync will run shortly." : "Off. Nothing is sent.")) + '</p></section>' +
       '<p class="hint">Your token stays on this phone and is left out of backups. Use a token made just for this app.</p>' +
       '<details><summary>One-time Home Assistant setup</summary><div><p class="cue">Browsers only allow this site to talk to Home Assistant if you permit it. Add this to your configuration.yaml, merging it into your existing http: section if you have one, then restart Home Assistant. Your address must be https, such as your Nabu Casa link.</p><pre class="cfg">http:\n  cors_allowed_origins:\n    - https://joeamose-jpg.github.io</pre><p class="cue">Create the token in Home Assistant under your profile, then Security, then Long-lived access tokens.</p></div></details>' +
       '</div></details>';
@@ -936,14 +1095,25 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   });
   view.addEventListener("change", function (e) {
     var t = e.target, h = S.settings.ha;
+    if (t.id === "ha-summary-enabled") {
+      summaryEnabled = !!t.checked;
+      try { localStorage.setItem(SUMMARY_ENABLED_KEY, summaryEnabled ? "1" : "0"); } catch (err) { summaryEnabled = false; }
+      summaryOptedIn();
+      if (!summaryEnabled) {
+        clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
+        setSummaryStatus(summaryInFlight ? "Off. A request already in progress may still finish; no retry will be sent." : "Off. Nothing is sent.", false);
+      } else { setSummaryStatus("On. A fresh summary sync will run shortly.", false); requestFreshSummarySync(); }
+      return;
+    }
     if (t.id === "bk-file" && t.files[0]) {
       var rd = new FileReader();
       rd.onload = function () {
         try {
           var data = JSON.parse(rd.result); if (!data || !Array.isArray(data.sessions)) throw new Error("bad");
+          stopSummarySyncForImport();
           var keep = S.settings.ha, b = blank(); S = Object.assign(b, data);
           S.settings = Object.assign(b.settings, data.settings || {}); S.settings.ha = Object.assign(blank().settings.ha, (data.settings || {}).ha || {}, { token: keep.token, url: keep.url || ((data.settings || {}).ha || {}).url || "" });
-          S.build = Object.assign(blank().build, data.build || {}); save(); toast("Backup restored"); render();
+          S.build = Object.assign(blank().build, data.build || {}); save(); toast("Backup restored; summary sync is off. Re-enable it manually if wanted."); render();
         } catch (err) { toast("That file is not a backup"); }
       };
       rd.readAsText(t.files[0]); return;
@@ -981,6 +1151,11 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var dy = t.closest("[data-day]"); if (dy) { var k = dy.dataset.day; if (S.manualBusy[k]) delete S.manualBusy[k]; else S.manualBusy[k] = true; save(); render(); scheduleReconcile(); return; }
     if (t.closest("#ha-load")) { loadCalendars(); return; }
     if (t.closest("#ha-sync")) { syncCalendar(false); return; }
+    if (t.closest("#ha-summary-sync")) {
+      if (!summaryOptedIn()) { setSummaryStatus("Turn on summary sync first; nothing was sent.", true); return; }
+      clearTimeout(summaryTimer); summaryTimer = null;
+      queueSummarySync(summaryData()); return;
+    }
     if (t.closest("#ha-push")) { reconcile(false); return; }
     if (t.closest("#w-add")) {
       var st = num(document.getElementById("w-st").value), lb = num(document.getElementById("w-lb").value) || 0;
@@ -1021,13 +1196,22 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var idel = t.closest("[data-idel]"); if (idel) { S.customIng = S.customIng.filter(function (x) { return x.id !== idel.dataset.idel; }); save(); render(); }
   });
 
+  window.addEventListener("storage", handleSummaryStorage);
+  document.addEventListener("visibilitychange", onSummaryResume);
+  window.addEventListener("pageshow", onSummaryResume);
+  window.addEventListener("focus", onSummaryResume);
   if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) {
     window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });
   }
   loadLocal();
+  try { summaryEnabled = localStorage.getItem(SUMMARY_ENABLED_KEY) === "1"; } catch (e) { summaryEnabled = false; }
+  summaryLastJson = JSON.stringify(summaryData());
+  summaryDayKey = today();
   haOpen = !S.settings.ha.url;
   view.addEventListener("toggle", function (e) { if (e.target.id === "ha-details") haOpen = e.target.open; }, true);
   render();
+  scheduleSummaryDateRefresh();
+  requestFreshSummarySync();
   checkBadges();
   var cache = S.settings.ha.cache;
   if (S.settings.ha.url && S.settings.ha.cals.length && (!cache || Date.now() - cache.at > 30 * 60000)) syncCalendar(true);

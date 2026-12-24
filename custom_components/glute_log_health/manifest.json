@@ -1,0 +1,9 @@
+{
+  "domain": "glute_log_health",
+  "name": "Glute Log Health Summary",
+  "codeowners": [],
+  "config_flow": true,
+  "documentation": "https://github.com/joeamose-jpg/glute-log",
+  "iot_class": "local_push",
+  "version": "1.0.0"
+}

@@ -1,0 +1,36 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Glute Log Health Summary",
+        "description": "Enable the authenticated local receiver for the Glute Log app. Data is stored in Home Assistant and exposed to authorized HA users. No summary is received until the app's sync is enabled."
+      },
+      "reconfigure": {
+        "title": "Release current device",
+        "description": "Submitting this form deletes the saved summary and releases its source device. The next authenticated app device to sync becomes the owner. Do this only when you intentionally want to switch devices. This does not delete a previously published GitHub summary or its commit history."
+      }
+    },
+    "abort": {
+      "already_configured": "The receiver is already configured.",
+      "source_released": "The saved summary was cleared and its source device released."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Optional private GitHub check-ins",
+        "description": "Publishing is off by default. When enabled, only the accepted summary is written to {repository}/summary.json. Disabling publishing does not erase summaries already saved in GitHub or its commit history. Keep the repository private. Use a fine-grained token limited to this private repository with Contents read/write and Metadata read access. Never paste the token into chat. {token_hint} A saved token exists: {token_configured}.",
+        "data": {
+          "publish_enabled": "Enable private GitHub publishing",
+          "github_token": "Fine-grained GitHub token"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "The token was rejected or does not have the required repository access.",
+      "repository_not_found": "The configured private repository was not found or is not accessible.",
+      "repository_not_private": "Publishing requires the repository to be private.",
+      "cannot_connect": "GitHub could not be reached. No settings were changed."
+    }
+  }
+}
