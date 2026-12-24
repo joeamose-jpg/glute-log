@@ -1,0 +1,21 @@
+name: Repair tab helpers
+on:
+  push:
+    branches: [hotfix/open-log-and-fuel]
+    paths: [.github/workflows/repair-tabs.yml]
+permissions:
+  contents: write
+jobs:
+  repair:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore missing functions
+        run: |
+          python3 -c 'from pathlib import Path; import hashlib; p=Path("index.html"); b=p.read_bytes(); assert hashlib.sha256(b).hexdigest()=="40cbe812f8360c9556da4cc3f705df898bbce242f8fe245c0a20135c3f0bd482"; s=b.decode(); needle="  function allIng()"; assert s.count(needle)==1 and "function tKcal()" not in s and "function tProt()" not in s; fix="  function tKcal() { return S.settings.kcal || Math.round((curKg() * 35 + 300) / 50) * 50; }\n  function tProt() { return S.settings.protein || Math.round(curKg() * 1.8); }\n"; p.write_text(s.replace(needle,fix+needle))'
+          rm .github/workflows/repair-tabs.yml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add index.html .github/workflows/repair-tabs.yml
+          git commit -m 'Fix Log and Fuel tabs'
+          git push
