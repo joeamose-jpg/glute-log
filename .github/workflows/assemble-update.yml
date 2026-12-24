@@ -1,0 +1,24 @@
+name: Assemble tested update
+on:
+  push:
+    branches: [feature/fuel-history-backdated-backup]
+    paths: [.github/workflows/assemble-update.yml]
+permissions:
+  contents: write
+jobs:
+  assemble:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feature/fuel-history-backdated-backup
+      - name: Assemble and verify
+        run: |
+          python3 -c "import base64,zlib,hashlib,pathlib; p=pathlib.Path('.glute-build'); x=zlib.decompress(base64.b64decode(''.join(t.read_text() for t in sorted(p.glob('*.txt'))))); assert hashlib.sha256(x).hexdigest() == '40cbe812f8360c9556da4cc3f705df898bbce242f8fe245c0a20135c3f0bd482'; pathlib.Path('index.html').write_bytes(x)"
+          rm -rf .glute-build
+          rm .github/workflows/assemble-update.yml
+          git config user.name github-actions\[bot\]
+          git config user.email 41898282+github-actions\[bot\]@users.noreply.github.com
+          git add -A
+          git commit -m 'Connectivity update'
+          git push origin HEAD:feature/fuel-history-backdated-backup
