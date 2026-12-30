@@ -315,6 +315,160 @@ class IntegrationImportTests(unittest.TestCase):
         self.assertEqual(session.url, self.github.GITHUB_REPO_URL)
         self.assertIs(session.kwargs["allow_redirects"], False)
 
+    def test_openfoodfacts_normalizes_declared_basis_energy_units_and_unknowns(self):
+        product = self.http._off_product({
+            "code": "5000159484695",
+            "product_name": "Baked beans",
+            "brands": ["Example"],
+            "nutrition_data_per": "100g",
+            "nutriments": {
+                "energy-kcal_100g": "0",
+                "energy-kj_100g": 418.4,
+                "proteins_100g": "5.2",
+                "carbohydrates_100g": None,
+                "fat_100g": -1,
+            },
+        })
+        self.assertEqual(product["kcal"], 0)
+        self.assertEqual(product["protein"], 5.2)
+        self.assertIsNone(product["carbs"])
+        self.assertIsNone(product["fat"])
+        self.assertEqual(product["basis"], "100g")
+        self.assertEqual(product["url"], "https://world.openfoodfacts.org/product/5000159484695")
+        self.assertIsNone(self.http._off_product({"code": "not-a-barcode", "product_name": "bad"}))
+
+        converted = self.http._off_product({
+            "code": "5000159484695", "product_name": "Energy", "nutrition_data_per": "100g",
+            "nutriments": {"energy-kj_100g": 418.4},
+        })
+        self.assertAlmostEqual(converted["kcal"], 100)
+        unspecified_energy = self.http._off_product({
+            "code": "5000159484695", "product_name": "Unknown energy", "nutrition_data_per": "100g",
+            "nutriments": {"energy_100g": 418.4},
+        })
+        self.assertIsNone(unspecified_energy["kcal"], "generic energy unit is not guessed")
+
+        liquid = self.http._off_product({
+            "code": "5000159484696", "product_name": "Oat drink", "nutrition_data_per": "100ml",
+            "nutriments": {"energy-kj_100ml": 188, "proteins_100ml": 1.1, "carbohydrates_100ml": 6.7, "fat_100ml": 1.4},
+        })
+        self.assertEqual(liquid["basis"], "100ml")
+        self.assertAlmostEqual(liquid["kcal"], 188 / 4.184)
+        self.assertEqual(liquid["protein"], 1.1)
+        mismatched = self.http._off_product({
+            "code": "5000159484696", "product_name": "Mismatched basis", "nutrition_data_per": "100ml",
+            "nutriments": {"energy-kcal_100g": 200, "proteins_100g": 4},
+        })
+        self.assertIsNone(mismatched["kcal"], "per-100-g values cannot be silently treated as per-100-ml")
+        self.assertIsNone(mismatched["protein"])
+        self.assertIsNone(self.http._off_product({
+            "code": "5000159484697", "product_name": "No basis", "nutriments": {"energy-kcal_100g": 10},
+        }))
+
+    def test_authenticated_searchalicious_proxy_is_bounded_and_sanitizes_query(self):
+        import asyncio
+        import types
+
+        class Content:
+            def __init__(self, body): self.body = body
+            async def read(self, size):
+                chunk, self.body = self.body[:size], self.body[size:]
+                return chunk
+        class UpstreamResponse:
+            status = 200
+            content_length = None
+            def __init__(self):
+                self.content = Content(json.dumps({"hits": [
+                    {"code": "5000159484695", "product_name": "Beans", "brands": ["Example"], "nutrition_data_per": "100g", "nutriments": {"energy-kcal_100g": 75, "proteins_100g": 4, "carbohydrates_100g": 12, "fat_100g": None}},
+                    {"code": "bad-code", "product_name": "Ignore me", "nutrition_data_per": "100g", "nutriments": {}},
+                ]}).encode())
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+        class Session:
+            def __init__(self): self.calls = []
+            def post(self, url, **kwargs):
+                self.calls.append((url, kwargs))
+                return UpstreamResponse()
+        session = Session()
+        original = self.http.async_get_clientsession
+        self.http.async_get_clientsession = lambda hass: session
+        try:
+            manager = types.SimpleNamespace(active=True, hass=object())
+            view = self.http.OpenFoodFactsView(manager)
+            self.assertTrue(view.requires_auth)
+            class Request: query = {"search_terms": 'beans" OR countries:"en:us & rice'}
+            result = asyncio.run(view.get(Request()))
+            self.assertEqual(result.status, 200)
+            self.assertEqual(len(result.payload["products"]), 1)
+            self.assertEqual(result.payload["products"][0]["kcal"], 75)
+            self.assertIsNone(result.payload["products"][0]["fat"])
+            url, options = session.calls[0]
+            self.assertEqual(url, "https://search.openfoodfacts.org/search")
+            query = options["json"]["q"]
+            self.assertEqual(query, '"beans" AND "OR" AND "countries" AND "en" AND "us" AND "rice" AND countries:"en:united-kingdom"')
+            self.assertEqual(options["json"]["langs"], ["en"])
+            self.assertEqual(options["json"]["page_size"], 10)
+            self.assertEqual(options["json"]["fields"], self.http._OFF_FIELDS)
+            self.assertEqual(options["headers"]["User-Agent"], self.http._OFF_USER_AGENT)
+            self.assertIs(options["allow_redirects"], False)
+            class BadRequest: query = {"search_terms": "x" * 81}
+            self.assertEqual(asyncio.run(view.get(BadRequest())).status, 400)
+            self.assertEqual(len(session.calls), 1)
+            class RetryRequest: query = {"search_terms": "another food"}
+            self.assertEqual(asyncio.run(view.get(RetryRequest())).status, 429)
+            self.assertEqual(len(session.calls), 1)
+        finally:
+            self.http.async_get_clientsession = original
+
+    def test_search_proxy_returns_generic_error_on_upstream_failure(self):
+        import asyncio
+        import types
+
+        class UpstreamResponse:
+            status = 503
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+        class Session:
+            def post(self, url, **kwargs): return UpstreamResponse()
+
+        original = self.http.async_get_clientsession
+        self.http.async_get_clientsession = lambda hass: Session()
+        try:
+            view = self.http.OpenFoodFactsView(types.SimpleNamespace(active=True, hass=object()))
+            class Request: query = {"search_terms": "private query"}
+            result = asyncio.run(view.get(Request()))
+            self.assertEqual(result.status, 502)
+            self.assertEqual(result.payload, {"error": "food_service_unavailable"})
+            self.assertNotIn("private query", str(result.payload))
+        finally:
+            self.http.async_get_clientsession = original
+
+    def test_openfoodfacts_response_stream_is_bounded_before_json_parse(self):
+        import asyncio
+
+        class Stream:
+            def __init__(self, body): self.body, self.bytes_read = body, 0
+            async def read(self, size):
+                chunk, self.body = self.body[:size], self.body[size:]
+                self.bytes_read += len(chunk)
+                return chunk
+        class Response:
+            def __init__(self, body, content_length=None):
+                self.content = Stream(body)
+                self.content_length = content_length
+
+        limit = self.http._OFF_MAX_RESPONSE_BYTES
+        exact = Response(b"x" * limit)
+        self.assertEqual(len(asyncio.run(self.http._read_bounded_off_response(exact))), limit)
+        streamed = Response(b"x" * (limit + 1))
+        with self.assertRaises(self.http._OffResponseTooLarge):
+            asyncio.run(self.http._read_bounded_off_response(streamed))
+        self.assertEqual(streamed.content.bytes_read, limit + 1, "unknown-length streams stop after the first byte over limit")
+        declared = Response(b"must not be read", limit + 1)
+        with self.assertRaises(self.http._OffResponseTooLarge):
+            asyncio.run(self.http._read_bounded_off_response(declared))
+        self.assertEqual(declared.content.bytes_read, 0, "oversized Content-Length is rejected before reading")
+
     def test_manager_persists_idempotently_and_rejects_conflicts(self):
         import asyncio
 
