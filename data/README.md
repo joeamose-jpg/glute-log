@@ -1,0 +1,1 @@
+CoFID ingredient data for offline lookup. Values are estimates; check labels where available.
