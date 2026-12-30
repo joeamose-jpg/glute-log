@@ -192,9 +192,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(async_update_listener))
 
     if not domain_data.get("view_registered"):
-        from .http import GluteLogSummaryView
+        from .http import GluteLogSummaryView, OpenFoodFactsView
 
         hass.http.register_view(GluteLogSummaryView(domain_data["manager"]))
+        hass.http.register_view(OpenFoodFactsView(domain_data["manager"]))
         domain_data["view_registered"] = True
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     manager.active = True
