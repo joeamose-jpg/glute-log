@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 function between(start, end) {
   const a = html.indexOf(start), b = html.indexOf(end, a);
   assert(a >= 0 && b > a, `Could not find source region ${start}`);
@@ -68,6 +68,9 @@ ctx.updDay(replaceDay);
 assert.deepEqual(json(ctx.S.dayLog[replaceDay]), { k: 0, p: 0 });
 assert.equal(ctx.logEntry('Meal', { k: 450, p: 22.5, c: 50, f: 12 }, replaceDay), true);
 assert.deepEqual(json(ctx.S.dayLog[replaceDay]), { k: 450, p: 23 });
+const packagedName = 'OFF 5000159484696 · Example oat drink · 250 ml';
+assert.equal(ctx.logEntry(packagedName, { k: 112.5, p: 2.5, c: 16.25, f: 3.75 }, replaceDay), true);
+assert.equal(ctx.fuelEntriesFor(replaceDay).at(-1).n, packagedName, 'selected ml portion is persisted in the legacy name field');
 
 // Canonical empty history must stay empty rather than falling back to the preserved legacy intake.
 ctx.S.fuelDays[t] = { entries: [] };

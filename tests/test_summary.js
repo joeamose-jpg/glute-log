@@ -6,14 +6,28 @@ const vm = require("node:vm");
 const path = require("node:path");
 
 const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
-const app = html.slice(html.indexOf("<script>") + 8, html.indexOf("</script>"));
+const scriptStart = html.indexOf("<script>\n");
+const scriptEnd = html.indexOf("</script>", scriptStart);
+const app = html.slice(scriptStart + 8, scriptEnd);
 function declaration(name) {
   const start = app.indexOf("  function " + name + "(");
   assert.notEqual(start, -1, "missing app function: " + name);
   const end = app.indexOf("\n  function ", start + 1);
   return app.slice(start, end === -1 ? app.length : end);
 }
-function makeContext(extra) { return vm.createContext(Object.assign({ console }, extra || {})); }
+function makeContext(extra) {
+  const context = Object.assign({ console }, extra || {});
+  context.fuelEntriesFor = context.fuelEntriesFor || function (date) {
+    const state = context.S || {};
+    const day = state.fuelDays && state.fuelDays[date];
+    if (day && Array.isArray(day.entries)) return day.entries;
+    return state.intake && state.intake.date === date ? state.intake.entries || [] : [];
+  };
+  context.fuelTotals = context.fuelTotals || function (entries) {
+    return entries.reduce((t, e) => { t.k += Number(e.k) || 0; t.p += Number(e.p) || 0; return t; }, { k: 0, p: 0 });
+  };
+  return vm.createContext(context);
+}
 function weekKey(s) {
   const d = new Date(s + "T12:00:00");
   d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
@@ -275,8 +289,18 @@ test("backup import helper disables opt-in before save and cancels queued work",
   assert.equal(context.summaryPending, null);
   context.save();
   assert.equal(scheduled.length, 0);
-  const importSource = app.slice(app.indexOf('if (t.id === "bk-file"'), app.indexOf('if (t.dataset.cal'));
-  assert.ok(importSource.indexOf("stopSummarySyncForImport();") < importSource.indexOf("save();"), "import must disable sync before saving restored data");
+  const restoreSource = declaration("commitBackupImport");
+  assert.ok(restoreSource.indexOf('localStorage.setItem(SUMMARY_ENABLED_KEY, "0");') < restoreSource.indexOf('localStorage.setItem(STORE_KEY, serialized);'), "import must disable sync before publishing restored data");
+});
+
+test("backup restore refuses saved-state changes since preview", () => {
+  const context = makeContext({
+    S: { settings: { ha: { url: "", token: "" } } }, STORE_KEY: "app",
+    backupRestoreExpectedRaw: "preview-bytes", backupRestoreConflict: false,
+    localStorage: { getItem: () => "newer-other-tab-bytes" }
+  });
+  vm.runInContext(declaration("commitBackupImport"), context);
+  assert.throws(() => context.commitBackupImport({ settings: { ha: {} } }), /changed after this backup was previewed/i);
 });
 
 test("summary timestamps increase even within the same millisecond", () => {
@@ -308,4 +332,20 @@ test("haFetch reports 401 and summary conflict 409 without placing credentials i
   assert.doesNotMatch(requests[0].opts.body, /secret-token|ha\.example/);
   await assert.rejects(context.haFetch("/api/glute_log_health/summary"), /401/);
   await assert.rejects(context.haFetch("/api/glute_log_health/summary"), /summary \(409 conflict\)/i);
+});
+
+test("restore does not overwrite a concurrent update during rollback", () => {
+  const state = { settings: { ha: { url: "", token: "" } }, sessions: [{ date: "old" }] };
+  const old = JSON.stringify(state), newer = JSON.stringify({ ...state, sessions: [{ date: "newer" }] });
+  const store = new Map([["app", old], ["enabled", "1"]]);
+  let appReads = 0;
+  const localStorage = {
+    getItem(k) { if (k === "app" && ++appReads === 3) store.set("app", newer); return store.has(k) ? store.get(k) : null; },
+    setItem(k, v) { store.set(k, String(v)); }, removeItem(k) { store.delete(k); }
+  };
+  const context = makeContext({ S: state, STORE_KEY: "app", SUMMARY_ENABLED_KEY: "enabled", BACKUP_RECOVERY_KEY: "recovery", backupRestoreExpectedRaw: old, backupRestoreConflict: false, localStorage, isRecord: x => x !== null && typeof x === "object" && !Array.isArray(x), blank: () => ({ settings: { ha: {} } }) });
+  vm.runInContext(declaration("commitBackupImport"), context);
+  assert.throws(() => context.commitBackupImport({ settings: { ha: {} } }), /changed while restore/i);
+  assert.equal(store.get("app"), newer);
+  assert.equal(JSON.parse(store.get("recovery")).state.sessions[0].date, "old");
 });

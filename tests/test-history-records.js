@@ -4,8 +4,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const html = fs.readFileSync(__dirname + "/index.html", "utf8");
-const app = html.split("<script>")[1].split("</script>")[0];
+const html = fs.readFileSync(__dirname + "/../index.html", "utf8");
+const scriptStart = html.indexOf("<script>\n");
+const scriptEnd = html.indexOf("</script>", scriptStart);
+const app = html.slice(scriptStart + 8, scriptEnd);
 const context = {
   S: { sessions: [], weights: [], sleep: {}, settings: { perWeek: 2 }, intake: { date: "", entries: [] }, fuelDays: {} },
   sleepEditDate: null, sleepEditValue: "", weightEditId: null, weightEditDate: null, weightEditSt: "", weightEditLb: "", workoutEditId: null, workoutDraft: null,
