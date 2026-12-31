@@ -1,0 +1,10 @@
+const fs = require('fs');
+const assert = require('assert');
+const html = fs.readFileSync('index.html', 'utf8');
+const iconBlock = html.match(/var ICO = \{([\s\S]*?)\n  \};/);
+assert(iconBlock, 'Icon map must exist');
+const names = new Set([...iconBlock[1].matchAll(/^\s*(\w+):/gm)].map(m => m[1]));
+const used = [...html.matchAll(/\bpanel\(["'](\w+)["']/g)].map(m => m[1]);
+assert(used.includes('search'), 'Search panels must exist');
+for (const name of used) assert(names.has(name), `Missing panel icon: ${name}`);
+console.log('PASS: all panel icons exist');
