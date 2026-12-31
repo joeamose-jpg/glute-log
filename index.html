@@ -989,6 +989,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   // ---------- Icons and builders ----------
   var ICO = {
     bolt: '<svg class="ico" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>',
+    search: '<svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/></svg>',
     clock: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
     trend: '<svg class="ico" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-9"/></svg>',
     cup: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 8h12v6a5 5 0 0 1-5 5h-2a5 5 0 0 1-5-5zM17 10h2a2 2 0 0 1 0 4h-2"/></svg>',
@@ -1355,7 +1356,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       })
       .catch(function (error) {
         if (searchId !== packagedSearchId || tab !== 'fuel') return;
-        packagedLookup.status = error && error.message ? error.message : 'Could not complete product search. Check the Home Assistant connection.';
+        packagedLookup.status = error && error.name === 'TypeError' ? 'Could not reach the Home Assistant food search. Check that the integration is installed and the connection allows this app.' : (error && error.message ? error.message : 'Could not complete product search. Check the Home Assistant connection.');
       })
       .then(function () {
         if (searchId !== packagedSearchId || tab !== 'fuel') return;
