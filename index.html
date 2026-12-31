@@ -276,7 +276,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   <button class="item-btn" type="button" id="m-export">Export backup</button>
   <button class="item-btn" type="button" id="m-import">Import backup</button>
   <button class="item-btn" type="button" id="m-refresh">Refresh app</button>
-  <p class="hint ver">Hermes glute log v5</p>
+  <p class="hint ver">Hermes glute log v2.0.0</p>
 </aside>
 <div class="rest" id="rest" hidden inert aria-hidden="true">
   <span class="label">Rest</span><span class="time" id="rest-time">01:15</span>
@@ -542,7 +542,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   // Preserve the existing device-local storage key and synchronous save format.
   var STORE_KEY = "hermes-glute-log-v1";
   var STORAGE_WRITER_LOCK = "hermes-glute-log-v1-writer";
-  var storageWriter = false;
+  var storageWriter = false, storageWriterGeneration = 0;
   var SUMMARY_SOURCE_KEY = "hermes-glute-summary-source-v1";
   var SUMMARY_ENABLED_KEY = "hermes-glute-summary-enabled-v1";
   var SUMMARY_FOOD_ENABLED_KEY = "hermes-glute-summary-food-enabled-v1";
@@ -570,7 +570,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   var restEnd = 0, restTimer = null;
   var haMsg = "", haErr = false, haBusy = false, haOpen = true;
   var summaryEnabled = false, summaryFoodEnabled = false, summaryV2AcceptedUrl = null, summaryMsg = "", summaryErr = false, summaryTimer = null, summaryDayTimer = null;
-  var summaryInFlight = false, summaryPending = null, summaryActiveJson = null, summaryLastJson = null, summaryLastUpdatedMs = 0, summaryDayKey = null;
+  var summaryInFlight = false, summaryPending = null, summaryActiveJson = null, summaryLastJson = null, summaryLastUpdatedMs = 0, summaryDayKey = null, summaryAbortController = null;
   // Lookup values are transient; nothing persists until explicit logging or local ingredient save.
   var fuelDraft = null;
   var cofidLookup = { query: "", items: [], status: "" };
@@ -671,11 +671,21 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     try {
       Promise.resolve(navigator.locks.request(STORAGE_WRITER_LOCK, { mode: "exclusive", ifAvailable: true }, function (lock) {
         if (!lock) { report(false, "busy"); return; }
-        storageWriter = true; report(true, "acquired");
+        storageWriter = true; storageWriterGeneration++; report(true, "acquired");
         // Keep the exclusive Web Lock for this document's lifetime. Existing save() callers remain synchronous.
         return new Promise(function () {});
-      })).catch(function () { storageWriter = false; report(false, "error"); });
-    } catch (error) { storageWriter = false; report(false, "error"); }
+      })).catch(function () {
+        if (storageWriter) {
+          storageWriter = false; storageWriterGeneration++;
+          if (summaryAbortController) { try { summaryAbortController.abort(); } catch (e) {} summaryAbortController = null; }
+          clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null; summaryInFlight = false; summaryActiveJson = null;
+        }
+        report(false, "error");
+      });
+    } catch (error) {
+      if (storageWriter) { storageWriter = false; storageWriterGeneration++; }
+      report(false, "error");
+    }
   }
   function loadLocal(allowWrites) {
     try {
@@ -1026,15 +1036,18 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     try { localStorage.setItem(SUMMARY_UPDATED_KEY, String(summaryLastUpdatedMs)); } catch (e) {}
     return new Date(summaryLastUpdatedMs).toISOString();
   }
+  function summaryWriterCurrent(generation) { return storageWriter && generation === storageWriterGeneration; }
   function scheduleSummarySync() {
-    if (!summaryOptedIn()) return;
+    if (!storageWriter || !summaryOptedIn()) return;
     clearTimeout(summaryTimer);
-    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryOptedIn()) queueSummarySync(summaryData()); }, 700);
+    var generation = storageWriterGeneration;
+    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryWriterCurrent(generation) && summaryOptedIn()) queueSummarySync(summaryData()); }, 700);
   }
   function requestFreshSummarySync() {
-    if (!summaryOptedIn()) return;
+    if (!storageWriter || !summaryOptedIn()) return;
     clearTimeout(summaryTimer);
-    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryOptedIn()) queueSummarySync(summaryData()); }, 500);
+    var generation = storageWriterGeneration;
+    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryWriterCurrent(generation) && summaryOptedIn()) queueSummarySync(summaryData()); }, 500);
   }
   function scheduleSummaryDateRefresh() {
     clearTimeout(summaryDayTimer);
@@ -1049,18 +1062,19 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       var current = JSON.stringify(summaryData());
       if (current !== summaryLastJson) {
         summaryLastJson = current;
-        if (summaryOptedIn()) scheduleSummarySync();
+        if (storageWriter && summaryOptedIn()) scheduleSummarySync();
       }
     }
     scheduleSummaryDateRefresh();
   }
   function onSummaryResume() {
-    if (document.visibilityState === "hidden") return;
+    if (!storageWriter || document.visibilityState === "hidden") return;
     refreshSummaryDate();
     requestFreshSummarySync();
   }
   function queueSummarySync(data) {
-    if (!summaryOptedIn()) return;
+    if (!storageWriter || !summaryOptedIn()) return;
+    var generation = storageWriterGeneration;
     if (!summarySecure()) { setSummaryStatus("Enable only over HTTPS, with an HTTPS Home Assistant address.", true); return; }
     var transport = summaryTransport(data), dataJson = JSON.stringify(transport);
     if (summaryInFlight) {
@@ -1072,10 +1086,15 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var payload, receiver = summaryReceiverAddress();
     try { payload = summaryPayload(getSummarySourceId(), nextSummaryTimestamp(), data, transport); }
     catch (e) { summaryInFlight = false; summaryActiveJson = null; setSummaryStatus(e.message || "Secure device ID unavailable.", true); return; }
-    if (!summaryOptedIn()) { summaryInFlight = false; summaryActiveJson = null; return; }
+    if (!summaryWriterCurrent(generation) || !summaryOptedIn()) { summaryInFlight = false; summaryActiveJson = null; return; }
     setSummaryStatus("Syncing private summary…", false);
-    haFetch("/api/glute_log_health/summary", { method: "POST", body: JSON.stringify(payload) })
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    summaryAbortController = controller;
+    var options = { method: "POST", body: JSON.stringify(payload) };
+    if (controller) options.signal = controller.signal;
+    haFetch("/api/glute_log_health/summary", options)
       .then(function (response) {
+        if (!summaryWriterCurrent(generation)) return;
         if (payload.version === 2) {
           if (response && (response.status === "saved" || response.status === "duplicate")) {
             var persisted = markSummaryV2Accepted(receiver); recordSummarySuccess();
@@ -1084,13 +1103,16 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         } else if (summaryOptedIn()) { recordSummarySuccess(); setSummaryStatus("Summary synced at " + hm(new Date()) + ".", false); }
       })
       .catch(function (e) {
+        if (!summaryWriterCurrent(generation)) return;
         if (e && e.code === "schema_downgrade") {
           markSummaryV2Accepted(receiver);
           if (summaryOptedIn()) { setSummaryStatus("Home Assistant already has v2 data. Retrying with v2 so the saved snapshot is not downgraded.", false); summaryPending = summaryData(); }
         } else if (summaryOptedIn()) setSummaryStatus(e.message + " It will retry after a later summary change or manual sync.", true);
       })
       .then(function () {
+        if (!summaryWriterCurrent(generation)) return;
         summaryInFlight = false; summaryActiveJson = null;
+        if (summaryAbortController === controller) summaryAbortController = null;
         if (!summaryOptedIn()) { summaryPending = null; return; }
         if (summaryPending) { var next = summaryPending; summaryPending = null; queueSummarySync(next); }
       });
