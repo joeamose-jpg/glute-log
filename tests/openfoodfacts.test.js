@@ -208,11 +208,18 @@ const timers = new Map();
 let nextTimerId = 1;
 let mockNow = 100000;
 let storageWrites = 0;
+function makeFuelNameNode() {
+  return {
+    isConnected: true,
+    focus(options) { mockContext.focusOptions.push(options); },
+    scrollIntoView(options) { mockContext.scrollOptions.push(options); mockContext.scrollTargets.push(this); }
+  };
+}
 const fields = {
   "packaged-search-query": { value: "beans" },
   "packaged-search-status": { textContent: "", hidden: true },
   "packaged-search-results": { innerHTML: "" },
-  "fuel-name": { focus(options) { mockContext.focusOptions.push(options); }, scrollIntoView(options) { mockContext.scrollOptions.push(options); } }
+  "fuel-name": makeFuelNameNode()
 };
 const mockContext = vm.createContext({
   FuelFood,
@@ -231,10 +238,13 @@ const mockContext = vm.createContext({
   renderCount: 0,
   focusOptions: [],
   scrollOptions: [],
+  scrollTargets: [],
+  viewHandlers: {},
   reducedMotion: false,
   window: { matchMedia: () => ({ matches: mockContext.reducedMotion }) },
-  render() { mockContext.renderCount++; },
+  render() { mockContext.renderCount++; fields["fuel-name"] = makeFuelNameNode(); },
   toast(message) { mockContext.lastToast = message; },
+  view: { addEventListener(type, handler) { mockContext.viewHandlers[type] = handler; } },
   document: { getElementById: id => fields[id], querySelector: selector => selector === '[data-packaged-amount="0"]' ? { value: "250" } : null },
   localStorage: { getItem: () => null, setItem() { storageWrites++; }, removeItem() { storageWrites++; } },
   fetch(url, options) {
@@ -253,6 +263,10 @@ const mockContext = vm.createContext({
   esc: s => String(s).replace(/[&<>"']/g, "_")
 });
 vm.runInContext(html.slice(functionStart, functionEnd) + "\nthis.runSearch = searchPackaged; this.cancelSearch = cancelPackagedSearch; this.reviewProduct = reviewPackagedProduct; this.updateResults = updatePackagedLookupDom; this.resultsHtml = packagedResultsHtml; this.stagedHint = stagedFuelHint; this.getDraft = () => fuelDraft; this.setDraft = value => { fuelDraft = value; };", mockContext);
+const clickListenerStart = html.indexOf('  view.addEventListener("click", function (e) {', functionEnd);
+const clickListenerEnd = html.indexOf("\n  });", clickListenerStart) + "\n  });".length;
+assert.ok(clickListenerStart >= 0 && clickListenerEnd > clickListenerStart, "delegated view click handler is located");
+vm.runInContext(html.slice(clickListenerStart, clickListenerEnd), mockContext);
 function response(name, code) {
   return { status: 200, ok: true, headers: { get: () => null }, json: async () => ({ hits: [{ code, product_name: name, product_name_en: name, brands: ["Mock"] }] }) };
 }
@@ -320,20 +334,28 @@ function settle() { return new Promise(resolve => setImmediate(resolve)); }
   assert.match(mockContext.getDraft().name, /250 ml$/, "review stages explicit as-sold ml portion");
   assert.equal(mockContext.getDraft().k, 88, "review scales verified per-100-ml basis to 250 ml");
   assert.equal(mockContext.getDraft().p, 1.2);
-  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad + 1, "successful Review Portion focuses the food name field");
+  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad, "successful review does not focus the food field or open a mobile keyboard");
   assert.deepEqual(JSON.parse(JSON.stringify(mockContext.scrollOptions.at(-1))), { block: "center", behavior: "smooth" }, "successful review scrolls into view when motion is allowed");
+  assert.equal(mockContext.scrollTargets.at(-1), fields["fuel-name"], "direct review scrolls the newly mounted fuel field after render");
+  assert.equal(mockContext.scrollTargets.at(-1).isConnected, true);
+  const reviewButton = { dataset: { packagedReview: "0" } };
+  mockContext.viewHandlers.click({ target: { closest(selector) { return selector === "[data-packaged-review]" ? reviewButton : null; } } });
+  assert.match(mockContext.getDraft().name, /250 ml$/, "delegated Review Portion click stages the draft through the real handler");
+  assert.equal(mockContext.scrollTargets.at(-1), fields["fuel-name"], "delegated click scrolls the actual mounted form field, not the detached pre-render node");
+  assert.equal(mockContext.scrollTargets.at(-1).isConnected, true, "delegated click scroll target is connected after render");
+  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad, "delegated click does not trigger input focus");
   const scrollCount = mockContext.scrollOptions.length;
   mockContext.document.querySelector = () => ({ value: "0" });
   mockContext.reviewProduct(0);
   assert.equal(mockContext.scrollOptions.length, scrollCount, "invalid portion blocks review without scrolling");
-  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad + 1, "invalid portion block keeps focus where it is");
+  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad, "invalid portion block does not move focus");
   const verifiedProduct = mockContext.packagedLookup.items[0];
   const originalDraft = JSON.stringify(mockContext.getDraft());
   verifiedProduct.kcal = 901;
   mockContext.document.querySelector = () => ({ value: "250" });
   mockContext.reviewProduct(0);
   assert.equal(mockContext.scrollOptions.length, scrollCount, "unsafe plausibility block does not scroll");
-  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad + 1, "unsafe plausibility block keeps focus where it is");
+  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad, "unsafe plausibility block does not move focus");
   assert.equal(JSON.stringify(mockContext.getDraft()), originalDraft, "blocked review preserves existing staged data");
   verifiedProduct.kcal = 35.2;
   mockContext.reducedMotion = true;
