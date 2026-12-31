@@ -423,15 +423,45 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         if (values.some(function (value) { return Math.abs(value - first) > 0.01; })) return null;
         return first;
       }
-      var kcalDirect = nutrient("energy-kcal", "kcal"), kj = nutrient("energy-kj", "kJ");
-      var kcalFromKj = kj === null ? null : kj / 4.184;
-      var kcal = kcalDirect !== null && kcalFromKj !== null && Math.abs(kcalDirect - kcalFromKj) > 1 ? null : (kcalDirect !== null ? kcalDirect : kcalFromKj);
+      function energyNutrient(field, expectedUnit) {
+        var values = [], present = false, invalid = false;
+        asSold.forEach(function (set) {
+          var nutrients = set.nutrients && typeof set.nutrients === "object" ? set.nutrients : {};
+          if (!Object.prototype.hasOwnProperty.call(nutrients, field)) return;
+          present = true;
+          var entry = nutrients[field];
+          if (!entry || typeof entry !== "object" || String(entry.unit || "").trim().toLowerCase() !== expectedUnit) { invalid = true; return; }
+          var value = finite(entry.value);
+          if (value === null || value < 0) { invalid = true; return; }
+          values.push(value * scaleFor(set));
+        });
+        if (invalid) return { state: "invalid", value: null };
+        if (!values.length) return { state: present ? "invalid" : "missing", value: null };
+        var first = values[0];
+        if (values.some(function (value) { return Math.abs(value - first) > 0.01; })) return { state: "conflict", value: null };
+        return { state: "ok", value: first };
+      }
+      var directEnergy = energyNutrient("energy-kcal", "kcal"), kjEnergy = energyNutrient("energy-kj", "kj");
+      var kcal = null, kcalReason = null;
+      if (directEnergy.state === "conflict" || kjEnergy.state === "conflict") {
+        kcalReason = "Conflicting calorie values appear across as-sold packaging entries.";
+      } else if (directEnergy.state === "ok" && kjEnergy.state === "ok" && Math.abs(directEnergy.value - kjEnergy.value / 4.184) > 1) {
+        kcalReason = "The listed kcal and kJ values disagree by more than rounding.";
+      } else if (directEnergy.state === "ok") {
+        kcal = directEnergy.value;
+      } else if (kjEnergy.state === "ok") {
+        kcal = kjEnergy.value / 4.184;
+      } else if (directEnergy.state === "invalid" || kjEnergy.state === "invalid") {
+        kcalReason = "The as-sold calorie entry has an invalid value or unit.";
+      } else {
+        kcalReason = "No as-sold calorie value was provided.";
+      }
       var result = {
-        code: String(p.code), basis: basis, kcal: kcal,
+        code: String(p.code), basis: basis, kcal: kcal, kcalReason: kcalReason,
         protein: nutrient("proteins", "g"), carbs: nutrient("carbohydrates", "g"), fat: nutrient("fat", "g"),
         preparation: "as sold"
       };
-      if (result.kcal === null && result.protein === null && result.carbs === null && result.fat === null) return { ok: false, reason: "No usable as-sold calories or macros were available; check the packaging manually." };
+      if (result.kcal === null && result.protein === null && result.carbs === null && result.fat === null) return { ok: false, reason: "No usable as-sold calories or macros were available. " + kcalReason + " Check the packaging manually." };
       return { ok: true, product: result };
     }
     function openFoodFactsProducts(items) {
@@ -439,7 +469,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       function value(v) { return finite(v); }
       return items.slice(0, 10).filter(function (p) { return p && /^\d{8,14}$/.test(String(p.code || "")) && String(p.name || "").trim() && ((p.basis === "100g" || p.basis === "100ml") || p.requiresDetails === true); }).map(function (p) {
         var code = String(p.code), name = String(p.name).trim().slice(0, 160), brand = String(p.brand || "").trim().slice(0, 120);
-        var product = { code: code, name: name, brand: brand, kcal: value(p.kcal), protein: value(p.protein), carbs: value(p.carbs), fat: value(p.fat), basis: p.basis === "100ml" ? "100ml" : (p.basis === "100g" ? "100g" : null), requiresDetails: p.requiresDetails === true, detailStatus: p.detailStatus || "", detailMessage: p.detailMessage || "", source: "Open Food Facts", url: "https://world.openfoodfacts.org/product/" + code };
+        var product = { code: code, name: name, brand: brand, kcal: value(p.kcal), kcalReason: typeof p.kcalReason === "string" ? p.kcalReason : "", protein: value(p.protein), carbs: value(p.carbs), fat: value(p.fat), basis: p.basis === "100ml" ? "100ml" : (p.basis === "100g" ? "100g" : null), requiresDetails: p.requiresDetails === true, detailStatus: p.detailStatus || "", detailMessage: p.detailMessage || "", source: "Open Food Facts", url: "https://world.openfoodfacts.org/product/" + code };
         product.plausibilityIssues = plausibilityIssues(product);
         return product;
       });
@@ -1392,9 +1422,10 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       var verified = p.requiresDetails !== true && (p.basis === '100g' || p.basis === '100ml');
       var unit = p.basis === '100ml' ? 'ml' : (p.basis === '100g' ? 'g' : '');
       var issues = verified ? FuelFood.plausibilityIssues(p) : [];
+      var calorieWarning = verified && p.kcal === null && p.kcalReason ? '<p class="cue" role="status">Calories are blank: ' + esc(p.kcalReason) + ' Check the package; enter only verified calories manually.</p>' : '';
       var warning = !verified ? '<p class="cue">Nutrition has not been verified yet. Review this one product to request its detailed as-sold packaging record; nothing is logged.' + (p.detailMessage ? ' ' + esc(p.detailMessage) : '') + '</p>' : (p.detailMessage ? '<p class="cue">' + esc(p.detailMessage) + '</p>' : '');
       if (issues.length) warning += '<p class="cue" role="alert"><b>Cannot review or log this source result yet.</b> ' + esc(issues.join('; ')) + '. Values above 100 g per 100 ' + unit + ' are blocked. Values above 900 kcal per 100 ' + unit + ' are blocked using a conservative ceiling of 9 kcal/g × 100 g; verify the product label.</p>';
-      return '<div class="item" style="display:block"><b>' + esc(p.brand ? p.brand + ' · ' + p.name : p.name) + '</b><div class="meta">Open Food Facts · code ' + esc(p.code) + (verified ? ' · as sold per 100 ' + unit + ' · kcal ' + show(p.kcal, '') + ' · P ' + show(p.protein, ' g') + ' · C ' + show(p.carbs, ' g') + ' · F ' + show(p.fat, ' g') : ' · nutrition details not loaded') + '</div><a href="' + esc(p.url) + '" target="_blank" rel="noopener">Open product record</a>' + warning + '<div class="inline"><label class="field"><input data-packaged-amount="' + i + '" type="number" min="1" max="2000" step="1" value="' + (p.reviewAmount || 100) + '" aria-label="Portion in ' + (unit || 'g or ml') + ' for ' + esc(p.name) + '"><i>' + (unit ? unit.toUpperCase() : 'PORTION') + ' TO REVIEW</i></label><button class="btn small" type="button" data-packaged-review="' + i + '"' + (issues.length ? ' disabled' : '') + '>' + (p.detailStatus === 'loading' ? 'Loading details…' : (verified ? 'Review portion' : (p.detailStatus === 'error' ? 'Retry details' : 'Load label details'))) + '</button></div></div>';
+      return '<div class="item" style="display:block"><b>' + esc(p.brand ? p.brand + ' · ' + p.name : p.name) + '</b><div class="meta">Open Food Facts · code ' + esc(p.code) + (verified ? ' · as sold per 100 ' + unit + ' · kcal ' + show(p.kcal, '') + ' · P ' + show(p.protein, ' g') + ' · C ' + show(p.carbs, ' g') + ' · F ' + show(p.fat, ' g') : ' · nutrition details not loaded') + '</div><a href="' + esc(p.url) + '" target="_blank" rel="noopener">Open product record</a>' + warning + calorieWarning + '<div class="inline"><label class="field"><input data-packaged-amount="' + i + '" type="number" min="1" max="2000" step="1" value="' + (p.reviewAmount || 100) + '" aria-label="Portion in ' + (unit || 'g or ml') + ' for ' + esc(p.name) + '"><i>' + (unit ? unit.toUpperCase() : 'PORTION') + ' TO REVIEW</i></label><button class="btn small" type="button" data-packaged-review="' + i + '"' + (issues.length ? ' disabled' : '') + '>' + (p.detailStatus === 'loading' ? 'Loading details…' : (verified ? 'Review portion' : (p.detailStatus === 'error' ? 'Retry details' : 'Load label details'))) + '</button></div></div>';
     }).join('') + '</div>';
   }
   function updatePackagedLookupDom() {
@@ -1513,7 +1544,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         if (detailId !== packagedDetailId || tab !== 'fuel' || packagedLookup.items[index] !== product) return;
         var parsed = FuelFood.openFoodFactsAsSold(data, code);
         if (!parsed.ok) throw new Error(parsed.reason);
-        product.basis = parsed.product.basis; product.kcal = parsed.product.kcal;
+        product.basis = parsed.product.basis; product.kcal = parsed.product.kcal; product.kcalReason = parsed.product.kcalReason || "";
         product.protein = parsed.product.protein; product.carbs = parsed.product.carbs; product.fat = parsed.product.fat;
         product.requiresDetails = false; product.detailStatus = 'ready';
         product.detailMessage = [product.kcal === null ? 'calories' : null, product.protein === null ? 'protein' : null, product.carbs === null ? 'carbohydrate' : null, product.fat === null ? 'fat' : null].filter(Boolean).length
@@ -1534,6 +1565,16 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         packagedDetailController = null; updatePackagedLookupDom();
       });
   }
+  function focusFuelEntryAfterReview() {
+    var nameInput = document.getElementById('fuel-name');
+    if (!nameInput) return;
+    try { nameInput.focus({ preventScroll: true }); } catch (err) { nameInput.focus(); }
+    if (typeof nameInput.scrollIntoView === 'function') {
+      var reduceMotion = false;
+      try { reduceMotion = typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (err) {}
+      nameInput.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
+    }
+  }
   function reviewPackagedProduct(index) {
     var product = packagedLookup.items[index];
     if (!product) return;
@@ -1546,9 +1587,15 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (issues.length) { toast('Blocked unsafe Open Food Facts values: ' + issues.join('; ') + '. Verify against the label and enter corrected values manually.'); return; }
     var scaled = amount !== null ? FuelFood.portion(product, amount) : null;
     if (!scaled) { toast('Enter a portion from 1 to 2000 ' + unit); return; }
-    fuelDraft = { name: FuelFood.packagedLogName(product, scaled.amount), k: scaled.kcal, p: scaled.protein, c: scaled.carbs, f: scaled.fat, amount: scaled.amount, unit: unit, source: 'Open Food Facts · code ' + product.code + ' · as sold per 100 ' + unit };
-    if (product.kcal === null || product.protein === null || product.carbs === null || product.fat === null) toast('Some as-sold values are missing or conflicting and remain blank. Check the package and enter verified values manually before adding food.');
+    fuelDraft = { name: FuelFood.packagedLogName(product, scaled.amount), k: scaled.kcal, kcalReason: product.kcal === null ? (product.kcalReason || '') : '', p: scaled.protein, c: scaled.carbs, f: scaled.fat, amount: scaled.amount, unit: unit, source: 'Open Food Facts · code ' + product.code + ' · as sold per 100 ' + unit };
+    if (product.kcal === null && product.kcalReason) toast('Calories are blank: ' + product.kcalReason + ' Check the package before adding food.');
+    else if (product.protein === null || product.carbs === null || product.fat === null) toast('Some as-sold macro values are missing or conflicting and remain blank. Check the package before adding food.');
     render();
+    focusFuelEntryAfterReview();
+  }
+  function stagedFuelHint(fd) {
+    if (!fd.name) return '';
+    return '<p class="hint" role="status" aria-live="polite">Reviewing ' + esc(fd.source || "nutrition data") + ' values for ' + esc(fd.amount) + ' ' + esc(fd.unit) + '. Missing fields stay blank; enter only verified values before logging. Nothing is logged until you press Add food.' + (fd.kcalReason ? ' Calories are blank: ' + esc(fd.kcalReason) + ' Check the package and enter verified calories manually, if available.' : '') + '</p>';
   }
   function viewFuel() {
     if (!validFuelDate(fuelDate, true)) fuelDate = today();
@@ -1559,7 +1606,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var reconcileNote = fuelHasDayLog(d) && S.fuelReconciled[d] === "keep" ? '<p class="hint">Saved daily summary retained separately: ' + r0(Number(S.dayLog[d].k) || 0) + ' kcal · P ' + r0(Number(S.dayLog[d].p) || 0) + ' g. Itemized total above is not combined with it.</p>' : fuelHasDayLog(d) && S.fuelReconciled[d] === "replace" ? '<p class="hint">The saved daily summary now follows the itemized total; the former summary was replaced by your choice.</p>' : '';
     var fd = fuelDraft || {};
     var form = '<div class="two"><span class="field"><input id="fuel-name" type="text" maxlength="80" placeholder="Food or meal" value="' + esc(fd.name || "") + '" aria-label="Food or meal name"></span><span class="field"><input id="fuel-k" inputmode="decimal" placeholder="Calories" value="' + esc(fd.k == null ? "" : fd.k) + '" aria-label="Calories"></span><span class="field"><input id="fuel-p" inputmode="decimal" placeholder="Protein g" value="' + esc(fd.p == null ? "" : fd.p) + '" aria-label="Protein grams"></span><span class="field"><input id="fuel-c" inputmode="decimal" placeholder="Carbs g" value="' + esc(fd.c == null ? "" : fd.c) + '" aria-label="Carbohydrate grams"></span><span class="field"><input id="fuel-f" inputmode="decimal" placeholder="Fat g" value="' + esc(fd.f == null ? "" : fd.f) + '" aria-label="Fat grams"></span><button class="btn small primary" type="button" id="fuel-add">Add food</button></div>' +
-      (fd.name ? '<p class="hint">Reviewing ' + esc(fd.source || "nutrition data") + ' values for ' + esc(fd.amount) + ' ' + esc(fd.unit) + '. Missing fields stay blank; enter only verified values before logging. Nothing is logged until you press Add food.</p>' : '');
+      stagedFuelHint(fd);
     var itemRows = ent.length ? '<div class="list">' + ent.map(function (it) {
       if (fuelEditId === it.id) return '<div class="item" style="display:block"><b>' + esc(it.n) + '</b><div class="two"><input data-fuel-edit="name" value="' + esc(it.n) + '" maxlength="80" aria-label="Edit food name"><input data-fuel-edit="k" inputmode="decimal" value="' + esc(it.k) + '" aria-label="Edit calories"><input data-fuel-edit="p" inputmode="decimal" value="' + esc(it.p) + '" aria-label="Edit protein grams"><input data-fuel-edit="c" inputmode="decimal" value="' + esc(it.c) + '" aria-label="Edit carbohydrate grams"><input data-fuel-edit="f" inputmode="decimal" value="' + esc(it.f) + '" aria-label="Edit fat grams"></div><button class="btn small" type="button" data-fuel-save="' + esc(it.id) + '">Save edit</button> <button class="btn small" type="button" data-fuel-cancel="1">Cancel</button></div>';
       return '<div class="item"><div class="main"><div>' + esc(it.n) + '</div><div class="meta">' + macText(it) + '</div></div><button class="btn small" type="button" data-fuel-edit="' + esc(it.id) + '">Edit</button><button class="btn small" type="button" data-rm="' + esc(it.id) + '" aria-label="Remove ' + esc(it.n) + '">×</button></div>';

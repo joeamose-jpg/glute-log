@@ -75,7 +75,7 @@ const asSoldDetail = {
 };
 const exactProduct = FuelFood.openFoodFactsAsSold(asSoldDetail, "4088600474021");
 assert.equal(exactProduct.ok, true);
-assert.deepEqual(JSON.parse(JSON.stringify(exactProduct.product)), { code: "4088600474021", basis: "100g", kcal: 213, protein: 3.3, carbs: 27.7, fat: 9.2, preparation: "as sold" }, "prepared and aggregated nutrition are not mixed into label as-sold values");
+assert.deepEqual(JSON.parse(JSON.stringify(exactProduct.product)), { code: "4088600474021", basis: "100g", kcal: 213, kcalReason: null, protein: 3.3, carbs: 27.7, fat: 9.2, preparation: "as sold" }, "prepared and aggregated nutrition are not mixed into label as-sold values");
 
 const per250ml = FuelFood.openFoodFactsAsSold({ product: { code: "5013665118060", nutrition: { input_sets: [
   { source: "packaging", preparation: "as_sold", per: "serving", per_quantity: 250, per_unit: "ml", nutrients: { "energy-kcal": { value: 88, unit: "kcal" }, proteins: { value: 1.2, unit: "g" }, carbohydrates: { value: 14.5, unit: "g" }, fat: { value: 1.1, unit: "g" } } }
@@ -98,6 +98,12 @@ const liveOat = FuelFood.openFoodFactsAsSold({ product: { code: "5013665118060",
 assert.equal(liveOat.ok, true);
 assert.equal(liveOat.product.basis, "100ml");
 assert.ok(Math.abs(liveOat.product.kcal - 30.4) < 1e-9, "value_computed is not mistaken for a source kcal value");
+assert.equal(liveOat.product.kcalReason, null, "consistent explicit kcal and kJ do not produce a warning");
+const kjOnly = FuelFood.openFoodFactsAsSold({ product: { code: "5000000000006", nutrition: { input_sets: [
+  { source: "packaging", preparation: "as_sold", per: "100g", nutrients: { "energy-kj": { value: 418.4, unit: "kJ" }, proteins: { value: 3, unit: "g" } } }
+] } } }, "5000000000006");
+assert.ok(Math.abs(kjOnly.product.kcal - 100) < 1e-9, "valid kJ-only packaging value is converted without inventing nutrition");
+assert.equal(kjOnly.product.kcalReason, null);
 assert.ok(Math.abs(liveOat.product.protein - 0.72) < 1e-9);
 assert.equal(liveOat.product.carbs, 6);
 assert.equal(liveOat.product.fat, 0.4);
@@ -110,6 +116,7 @@ const screenshotLive = FuelFood.openFoodFactsAsSold({ product: { code: "40886004
 assert.equal(screenshotLive.ok, true);
 assert.equal(screenshotLive.product.basis, "100g");
 assert.equal(screenshotLive.product.kcal, null, "live as-sold kcal is withheld because same input set has inconsistent 213 kcal and 1048 kJ");
+assert.match(screenshotLive.product.kcalReason, /kcal and kJ values disagree/, "kcal/kJ disagreement has a precise explanation");
 assert.deepEqual(JSON.parse(JSON.stringify({ protein: screenshotLive.product.protein, carbs: screenshotLive.product.carbs, fat: screenshotLive.product.fat })), { protein: 3.3, carbs: 27.7, fat: 9.2 }, "explicit as-sold package macros are used, not prepared/estimated values");
 
 const ambiguousBasis = { product: { code: "5000000000001", nutrition: { input_sets: [
@@ -136,6 +143,23 @@ const conflicting = FuelFood.openFoodFactsAsSold({ product: { code: "50000000000
 ] } } }, "5000000000004");
 assert.equal(conflicting.ok, true);
 assert.equal(conflicting.product.protein, null, "conflicting duplicate values fail closed per nutrient");
+assert.equal(conflicting.product.kcal, 100, "consistent duplicate energy values remain usable");
+const conflictingCalories = FuelFood.openFoodFactsAsSold({ product: { code: "5000000000007", nutrition: { input_sets: [
+  { source: "packaging", preparation: "as_sold", per: "100g", nutrients: { "energy-kcal": { value: 100, unit: "kcal" }, proteins: { value: 3, unit: "g" } } },
+  { source: "packaging", preparation: "as_sold", per: "100g", nutrients: { "energy-kcal": { value: 120, unit: "kcal" }, proteins: { value: 3, unit: "g" } } }
+] } } }, "5000000000007");
+assert.equal(conflictingCalories.product.kcal, null);
+assert.match(conflictingCalories.product.kcalReason, /Conflicting calorie values/);
+const missingCalories = FuelFood.openFoodFactsAsSold({ product: { code: "5000000000008", nutrition: { input_sets: [
+  { source: "packaging", preparation: "as_sold", per: "100g", nutrients: { proteins: { value: 3, unit: "g" } } }
+] } } }, "5000000000008");
+assert.equal(missingCalories.product.kcal, null);
+assert.match(missingCalories.product.kcalReason, /No as-sold calorie value was provided/);
+const invalidCalories = FuelFood.openFoodFactsAsSold({ product: { code: "5000000000009", nutrition: { input_sets: [
+  { source: "packaging", preparation: "as_sold", per: "100g", nutrients: { "energy-kcal": { value: 100, unit: "joules" }, proteins: { value: 3, unit: "g" } } }
+] } } }, "5000000000009");
+assert.equal(invalidCalories.product.kcal, null);
+assert.match(invalidCalories.product.kcalReason, /invalid value or unit/);
 assert.equal(FuelFood.openFoodFactsAsSold({ product: { code: "5000000000005", nutrition: { input_sets: [
   { source: "packaging", preparation: "as_sold", per: "100g", nutrients: { "energy-kcal": { value: 100, unit: "kcal" }, "energy-kj": { value: 1000, unit: "kJ" }, proteins: { value: 3, unit: "g" } } }
 ] } } }, "5000000000005").product.kcal, null, "conflicting energy units are not reconciled by guesswork");
@@ -187,7 +211,8 @@ let storageWrites = 0;
 const fields = {
   "packaged-search-query": { value: "beans" },
   "packaged-search-status": { textContent: "", hidden: true },
-  "packaged-search-results": { innerHTML: "" }
+  "packaged-search-results": { innerHTML: "" },
+  "fuel-name": { focus(options) { mockContext.focusOptions.push(options); }, scrollIntoView(options) { mockContext.scrollOptions.push(options); } }
 };
 const mockContext = vm.createContext({
   FuelFood,
@@ -204,6 +229,10 @@ const mockContext = vm.createContext({
   tab: "fuel",
   fuelDraft: null,
   renderCount: 0,
+  focusOptions: [],
+  scrollOptions: [],
+  reducedMotion: false,
+  window: { matchMedia: () => ({ matches: mockContext.reducedMotion }) },
   render() { mockContext.renderCount++; },
   toast(message) { mockContext.lastToast = message; },
   document: { getElementById: id => fields[id], querySelector: selector => selector === '[data-packaged-amount="0"]' ? { value: "250" } : null },
@@ -223,7 +252,7 @@ const mockContext = vm.createContext({
   r1: n => Math.round(n * 10) / 10,
   esc: s => String(s).replace(/[&<>"']/g, "_")
 });
-vm.runInContext(html.slice(functionStart, functionEnd) + "\nthis.runSearch = searchPackaged; this.cancelSearch = cancelPackagedSearch; this.reviewProduct = reviewPackagedProduct; this.updateResults = updatePackagedLookupDom; this.getDraft = () => fuelDraft; this.setDraft = value => { fuelDraft = value; };", mockContext);
+vm.runInContext(html.slice(functionStart, functionEnd) + "\nthis.runSearch = searchPackaged; this.cancelSearch = cancelPackagedSearch; this.reviewProduct = reviewPackagedProduct; this.updateResults = updatePackagedLookupDom; this.resultsHtml = packagedResultsHtml; this.stagedHint = stagedFuelHint; this.getDraft = () => fuelDraft; this.setDraft = value => { fuelDraft = value; };", mockContext);
 function response(name, code) {
   return { status: 200, ok: true, headers: { get: () => null }, json: async () => ({ hits: [{ code, product_name: name, product_name_en: name, brands: ["Mock"] }] }) };
 }
@@ -256,8 +285,25 @@ function settle() { return new Promise(resolve => setImmediate(resolve)); }
   await settle();
   assert.match(fields["packaged-search-results"].innerHTML, /Baked beans/);
   assert.equal(mockContext.renderCount, 0, "search completion only updates its own DOM nodes");
+  const initialLookupProduct = mockContext.packagedLookup.items[0];
+  mockContext.packagedLookup.items = [Object.assign({}, missingCalories.product, { name: "Beans", detailStatus: "ready" })];
+  const missingCalorieResults = mockContext.resultsHtml();
+  assert.match(missingCalorieResults, /Calories are blank: No as-sold calorie value was provided/, "product results explain absent calories");
+  assert.match(missingCalorieResults, /role="status"/, "calorie explanation is announced accessibly");
+  assert.match(mockContext.stagedHint({ name: "Beans", source: "Open Food Facts", amount: 100, unit: "g", kcalReason: missingCalories.product.kcalReason }), /Calories are blank: No as-sold calorie value was provided/, "staged entry helper explains absent calories");
+  for (const result of [missingCalories, invalidCalories, conflictingCalories, screenshotLive]) {
+    const reason = result.product.kcalReason;
+    mockContext.packagedLookup.items = [Object.assign({}, result.product, { code: "5000000000008", name: "Test food", requiresDetails: false, detailStatus: "ready" })];
+    assert.ok(mockContext.resultsHtml().includes(reason), "product results show each precise calorie reason: " + reason);
+    assert.ok(mockContext.stagedHint({ name: "Test food", source: "Open Food Facts", amount: 100, unit: "g", kcalReason: reason }).includes(reason), "staged entry shows each precise calorie reason: " + reason);
+  }
+  mockContext.packagedLookup.items = [initialLookupProduct];
+  const focusBeforeDetailLoad = mockContext.focusOptions.length;
+  const scrollBeforeDetailLoad = mockContext.scrollOptions.length;
   mockContext.reviewProduct(0);
   assert.equal(mockContext.getDraft(), null, "review first fetches details and never creates a draft automatically");
+  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad, "loading details does not focus the food form");
+  assert.equal(mockContext.scrollOptions.length, scrollBeforeDetailLoad, "loading details does not scroll the food form");
   assert.match(fields["packaged-search-status"].textContent, /wait 7 seconds/, "detail request obeys shared service cooldown");
   mockNow += 7000;
   mockContext.reviewProduct(0);
@@ -274,7 +320,34 @@ function settle() { return new Promise(resolve => setImmediate(resolve)); }
   assert.match(mockContext.getDraft().name, /250 ml$/, "review stages explicit as-sold ml portion");
   assert.equal(mockContext.getDraft().k, 88, "review scales verified per-100-ml basis to 250 ml");
   assert.equal(mockContext.getDraft().p, 1.2);
-  assert.equal(mockContext.getDraft().source, "Open Food Facts · code 5000000000001 · as sold per 100 ml");
+  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad + 1, "successful Review Portion focuses the food name field");
+  assert.deepEqual(JSON.parse(JSON.stringify(mockContext.scrollOptions.at(-1))), { block: "center", behavior: "smooth" }, "successful review scrolls into view when motion is allowed");
+  const scrollCount = mockContext.scrollOptions.length;
+  mockContext.document.querySelector = () => ({ value: "0" });
+  mockContext.reviewProduct(0);
+  assert.equal(mockContext.scrollOptions.length, scrollCount, "invalid portion blocks review without scrolling");
+  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad + 1, "invalid portion block keeps focus where it is");
+  const verifiedProduct = mockContext.packagedLookup.items[0];
+  const originalDraft = JSON.stringify(mockContext.getDraft());
+  verifiedProduct.kcal = 901;
+  mockContext.document.querySelector = () => ({ value: "250" });
+  mockContext.reviewProduct(0);
+  assert.equal(mockContext.scrollOptions.length, scrollCount, "unsafe plausibility block does not scroll");
+  assert.equal(mockContext.focusOptions.length, focusBeforeDetailLoad + 1, "unsafe plausibility block keeps focus where it is");
+  assert.equal(JSON.stringify(mockContext.getDraft()), originalDraft, "blocked review preserves existing staged data");
+  verifiedProduct.kcal = 35.2;
+  mockContext.reducedMotion = true;
+  mockContext.reviewProduct(0);
+  assert.deepEqual(JSON.parse(JSON.stringify(mockContext.scrollOptions.at(-1))), { block: "center", behavior: "auto" }, "reduced-motion preference disables smooth scrolling");
+  mockContext.reducedMotion = false;
+  const beforeMissingReview = mockContext.packagedLookup.items[0];
+  mockContext.packagedLookup.items[0] = Object.assign({}, missingCalories.product, { name: "Beans", basis: "100g", requiresDetails: false, detailStatus: "ready" });
+  mockContext.reviewProduct(0);
+  assert.equal(mockContext.getDraft().k, null, "missing calories remain blank in staged entry");
+  assert.equal(mockContext.getDraft().kcalReason, missingCalories.product.kcalReason, "review carries exact calorie reason into the draft");
+  assert.match(mockContext.stagedHint(mockContext.getDraft()), /No as-sold calorie value was provided/, "staged entry explains why calories are blank");
+  mockContext.packagedLookup.items[0] = beforeMissingReview;
+  assert.equal(mockContext.getDraft().source, "Open Food Facts · code 5000000000008 · as sold per 100 g", "missing-calorie review stages without inventing values");
   assert.deepEqual(JSON.parse(JSON.stringify(mockContext.S.fuelDays)), {}, "search/review does not change logged food data");
   assert.equal(storageWrites, 0, "search/review never writes local storage");
   assert.equal(fields["fuel-k"].value, "unsaved calorie entry", "lookup does not replace unsaved manual entry");
