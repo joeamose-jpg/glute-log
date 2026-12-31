@@ -12,10 +12,10 @@ const code = [
   between('  function validFuelDate(', '  function loadLocal()'),
   between('  function fuelEntriesFor(', '  function macText('),
   between('  function summaryDateOk(', '  function summaryOptedIn()'),
-  between('  function summaryData() {', '  function summaryPayload(')
+  between('  function summaryFoodLog(', '  function summaryPayload(')
 ].join('\n');
 const ctx = {
-  S: null, fuelDate: '',
+  S: null, fuelDate: '', summaryFoodOptedIn: () => false,
   today: () => { const d = new Date(); return [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-'); },
   r0: n => Math.round(n), r1: n => Math.round(n * 10) / 10,
   save: () => { ctx.saved = (ctx.saved || 0) + 1; },
