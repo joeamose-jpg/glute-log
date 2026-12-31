@@ -4,11 +4,15 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import date, datetime
+import unicodedata
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 MAX_BODY_BYTES = 16 * 1024
-_FIELDS = {
+MAX_FOOD_ENTRIES = 24
+MAX_FOOD_NAME_LENGTH = 80
+MAX_FOOD_NUTRIENT = 100_000
+_FIELDS_V1 = {
     "last_workout_date",
     "last_workout_type",
     "workouts_this_week",
@@ -19,6 +23,9 @@ _FIELDS = {
     "calories",
     "protein",
 }
+_FIELDS_V2 = _FIELDS_V1 | {"food_log"}
+_FOOD_LOG_FIELDS = {"window_days", "truncated", "entries"}
+_FOOD_ENTRY_FIELDS = {"date", "name", "kcal", "protein_g", "carbs_g", "fat_g"}
 
 
 class SummaryValidationError(ValueError):
@@ -56,6 +63,71 @@ def _number_or_none(value: Any, field: str) -> float | int | None:
     return value
 
 
+def _food_log(value: Any, updated_at: datetime) -> dict[str, Any]:
+    """Validate the bounded, itemized v2 food window without logging its contents."""
+    if not isinstance(value, dict) or set(value) != _FOOD_LOG_FIELDS:
+        raise SummaryValidationError("food_log must contain exactly window_days, truncated and entries")
+    if type(value["window_days"]) is not int or value["window_days"] != 7:
+        raise SummaryValidationError("food_log.window_days must be 7")
+    if type(value["truncated"]) is not bool:
+        raise SummaryValidationError("food_log.truncated must be a boolean")
+    entries = value["entries"]
+    if not isinstance(entries, list) or len(entries) > MAX_FOOD_ENTRIES:
+        raise SummaryValidationError("food_log.entries must contain at most 24 entries")
+
+    # The app dates entries in its local calendar, while updated_at is UTC. Permit
+    # a one-day timezone boundary on either end, then enforce a maximum 7-date span.
+    # This validates the stated rolling window without assuming HA and phone zones match.
+    try:
+        utc_day = updated_at.astimezone(timezone.utc).date()
+        lower_bound = utc_day - timedelta(days=7)
+        upper_bound = utc_day + timedelta(days=1)
+    except (OverflowError, ValueError) as err:
+        # datetime/date arithmetic can overflow for otherwise parseable edge-year
+        # timestamps or offsets. Convert that into an ordinary schema rejection so
+        # HTTP callers receive 400 and invalid persisted state follows startup's
+        # established ConfigEntryNotReady path, never an uncaught 500.
+        raise SummaryValidationError("updated_at is outside the supported food-log date range") from err
+    clean_entries: list[dict[str, Any]] = []
+    entry_days: list[date] = []
+    for item in entries:
+        if not isinstance(item, dict) or set(item) != _FOOD_ENTRY_FIELDS:
+            raise SummaryValidationError("each food entry must contain exactly date, name and four nutrient fields")
+        entry_date = _date_or_none(item["date"], "food entry date")
+        if entry_date is None:
+            raise SummaryValidationError("food entry date cannot be null")
+        parsed_date = date.fromisoformat(entry_date)
+        if parsed_date < lower_bound or parsed_date > upper_bound:
+            raise SummaryValidationError("food entry date is outside the recent food window")
+        name = item["name"]
+        if not isinstance(name, str):
+            raise SummaryValidationError("food entry name must be text")
+        name = name.strip()
+        if not name or len(name) > MAX_FOOD_NAME_LENGTH or any(unicodedata.category(ch) == "Cc" for ch in name):
+            raise SummaryValidationError("food entry name is empty, too long or contains control characters")
+        clean_entry: dict[str, Any] = {"date": entry_date, "name": name}
+        for field in ("kcal", "protein_g", "carbs_g", "fat_g"):
+            nutrient = item[field]
+            if nutrient is None:
+                clean_entry[field] = None
+                continue
+            if isinstance(nutrient, bool) or not isinstance(nutrient, (int, float)):
+                raise SummaryValidationError(f"food entry {field} must be a number or null")
+            if (
+                (isinstance(nutrient, float) and not math.isfinite(nutrient))
+                or nutrient < 0
+                or nutrient > MAX_FOOD_NUTRIENT
+            ):
+                raise SummaryValidationError(f"food entry {field} is outside the allowed range")
+            clean_entry[field] = nutrient
+        clean_entries.append(clean_entry)
+        entry_days.append(parsed_date)
+
+    if entry_days and (max(entry_days) - min(entry_days)).days >= 7:
+        raise SummaryValidationError("food entries must fit within a seven-calendar-day window")
+    return {"window_days": 7, "truncated": value["truncated"], "entries": clean_entries}
+
+
 def validate_summary_bytes(body: bytes) -> dict[str, Any]:
     """Decode and validate one bounded JSON request, returning normalized data."""
     if not isinstance(body, bytes) or len(body) > MAX_BODY_BYTES:
@@ -68,10 +140,11 @@ def validate_summary_bytes(body: bytes) -> dict[str, Any]:
 
 
 def validate_summary(value: Any) -> dict[str, Any]:
-    """Validate the exact version-1 payload and return a fresh normalized object."""
+    """Validate exact v1/v2 payloads and return a fresh normalized object."""
     if not isinstance(value, dict) or set(value) != {"version", "source_id", "updated_at", "data"}:
         raise SummaryValidationError("payload must contain exactly version, source_id, updated_at and data")
-    if type(value["version"]) is not int or value["version"] != 1:
+    version = value["version"]
+    if type(version) is not int or version not in (1, 2):
         raise SummaryValidationError("unsupported version")
 
     source_id = value["source_id"]
@@ -89,8 +162,9 @@ def validate_summary(value: Any) -> dict[str, Any]:
         raise SummaryValidationError("updated_at must include a timezone")
 
     data = value["data"]
-    if not isinstance(data, dict) or set(data) != _FIELDS:
-        raise SummaryValidationError("data must contain exactly the supported summary fields")
+    expected_fields = _FIELDS_V1 if version == 1 else _FIELDS_V2
+    if not isinstance(data, dict) or set(data) != expected_fields:
+        raise SummaryValidationError("data does not match the exact supported version schema")
     workout_type = data["last_workout_type"]
     if workout_type not in (None, "A", "B"):
         raise SummaryValidationError("last_workout_type must be A, B or null")
@@ -112,6 +186,8 @@ def validate_summary(value: Any) -> dict[str, Any]:
         "calories": _number_or_none(data["calories"], "calories"),
         "protein": _number_or_none(data["protein"], "protein"),
     }
-    # Reject non-standard JSON numbers and normalize timestamps consistently for comparisons.
+    if version == 2:
+        clean_data["food_log"] = _food_log(data["food_log"], parsed_updated)
+
     normalized_updated = parsed_updated.isoformat()
-    return {"version": 1, "source_id": source_id, "updated_at": normalized_updated, "data": clean_data}
+    return {"version": version, "source_id": source_id, "updated_at": normalized_updated, "data": clean_data}
