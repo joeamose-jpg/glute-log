@@ -32,6 +32,20 @@ def valid_payload() -> dict:
     }
 
 
+def valid_payload_v2() -> dict:
+    payload = valid_payload()
+    payload["version"] = 2
+    payload["data"]["food_log"] = {
+        "window_days": 7,
+        "truncated": False,
+        "entries": [
+            {"date": "2026-12-17", "name": "Oats", "kcal": 220, "protein_g": 8.5, "carbs_g": 34, "fat_g": None},
+            {"date": "2026-12-23", "name": "Plain yoghurt", "kcal": 90, "protein_g": 10, "carbs_g": 6, "fat_g": 0},
+        ],
+    }
+    return payload
+
+
 class SummaryValidationTests(unittest.TestCase):
     def test_accepts_exact_schema_and_normalizes_utc_timestamp(self):
         result = validation.validate_summary(valid_payload())
@@ -92,6 +106,82 @@ class SummaryValidationTests(unittest.TestCase):
         payload["data"]["private_note"] = "not supported"
         with self.assertRaises(validation.SummaryValidationError):
             validation.validate_summary(payload)
+
+
+    def test_accepts_v2_food_log_with_nulls_and_zeroes(self):
+        result = validation.validate_summary(valid_payload_v2())
+        food_log = result["data"]["food_log"]
+        self.assertEqual(food_log["window_days"], 7)
+        self.assertIs(food_log["truncated"], False)
+        self.assertEqual(food_log["entries"][0]["name"], "Oats")
+        self.assertIsNone(food_log["entries"][0]["fat_g"])
+        self.assertEqual(food_log["entries"][1]["fat_g"], 0)
+
+    def test_food_log_schema_bounds_and_dates_are_strict(self):
+        invalid_payloads = []
+        p = valid_payload_v2(); p["data"]["food_log"]["window_days"] = True; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["truncated"] = 0; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["extra"] = False; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["entries"][0]["extra"] = "x"; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["entries"][0]["date"] = "2026-02-30"; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["entries"][0]["date"] = "2026-12-15"; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["entries"][0]["name"] = "   "; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["entries"][0]["name"] = "A" + chr(1) + "B"; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["entries"][0]["name"] = "x" * 81; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["entries"][0]["protein_g"] = None; del p["data"]["food_log"]["entries"][0]["protein_g"]; invalid_payloads.append(p)
+        p = valid_payload_v2(); p["data"]["food_log"]["entries"] = [
+            {"date": "2026-12-16", "name": "x", "kcal": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0},
+            {"date": "2026-12-23", "name": "y", "kcal": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0},
+        ]; invalid_payloads.append(p)
+        for candidate in invalid_payloads:
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(validation.SummaryValidationError):
+                    validation.validate_summary(candidate)
+
+    def test_food_log_rejects_bad_nutrients_and_more_than_24_entries(self):
+        for invalid in (-0.1, 100000.1, float("nan"), float("inf"), True, "12"):
+            payload = valid_payload_v2()
+            payload["data"]["food_log"]["entries"][0]["kcal"] = invalid
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(validation.SummaryValidationError):
+                    validation.validate_summary(payload)
+        payload = valid_payload_v2()
+        payload["data"]["food_log"]["entries"] = [payload["data"]["food_log"]["entries"][0]] * 25
+        with self.assertRaises(validation.SummaryValidationError):
+            validation.validate_summary(payload)
+
+    def test_v2_requires_food_log_and_v1_rejects_food_log(self):
+        payload = valid_payload_v2()
+        del payload["data"]["food_log"]
+        with self.assertRaises(validation.SummaryValidationError):
+            validation.validate_summary(payload)
+        payload = valid_payload()
+        payload["data"]["food_log"] = {"window_days": 7, "truncated": False, "entries": []}
+        with self.assertRaises(validation.SummaryValidationError):
+            validation.validate_summary(payload)
+
+    def test_food_log_date_window_rejects_datetime_underflow_and_overflow(self):
+        # Both the UTC conversion and +/- window calculations must stay inside
+        # Python's supported datetime/date range for hostile and persisted values.
+        for timestamp in (
+            "0001-01-01T00:00:00+00:00",
+            "0001-01-01T00:00:00+14:00",
+            "9999-12-31T23:59:59+00:00",
+            "9999-12-31T23:59:59-14:00",
+        ):
+            payload = valid_payload_v2()
+            payload["updated_at"] = timestamp
+            with self.subTest(timestamp=timestamp):
+                with self.assertRaises(validation.SummaryValidationError):
+                    validation.validate_summary(payload)
+
+    def test_v2_body_limit_and_duplicate_json_keys(self):
+        body = json.dumps(valid_payload_v2()).encode()
+        self.assertEqual(validation.validate_summary_bytes(body)["version"], 2)
+        with self.assertRaises(validation.SummaryValidationError):
+            validation.validate_summary_bytes(b" " * (validation.MAX_BODY_BYTES + 1))
+        with self.assertRaises(validation.SummaryValidationError):
+            validation.validate_summary_bytes(b'{"data":{"food_log":{"window_days":7,"window_days":7}}}')
 
 
 if __name__ == "__main__":
@@ -200,6 +290,92 @@ class IntegrationImportTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(response.payload, {"status": "saved"})
         self.assertEqual(received[0]["data"]["sleep_date"], "2026-12-22")
+
+    def test_authenticated_view_accepts_v2_food_log_without_exposing_payload(self):
+        import asyncio
+        import json
+
+        payload = valid_payload_v2()
+        received = []
+        class Manager:
+            active = True
+            async def async_accept(self, summary):
+                received.append(summary)
+                return "saved"
+        body = json.dumps(payload).encode()
+        class Content:
+            async def read(self, size): return body[:size]
+        class Request:
+            content_type = "application/json"
+            content_length = len(body)
+            content = Content()
+        response = asyncio.run(self.http.GluteLogSummaryView(Manager()).post(Request()))
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.payload, {"status": "saved"})
+        self.assertEqual(received[0]["data"]["food_log"]["entries"][0]["name"], "Oats")
+
+    def test_http_returns_400_for_food_log_timestamp_boundaries(self):
+        import asyncio
+        import json
+
+        class Manager:
+            active = True
+        for timestamp in (
+            "0001-01-01T00:00:00+00:00",
+            "9999-12-31T23:59:59+00:00",
+        ):
+            body = json.dumps({**valid_payload_v2(), "updated_at": timestamp}).encode()
+            class Content:
+                async def read(self, size): return body[:size]
+            class Request:
+                content_type = "application/json"
+                content_length = len(body)
+                content = Content()
+            with self.subTest(timestamp=timestamp):
+                response = asyncio.run(self.http.GluteLogSummaryView(Manager()).post(Request()))
+                self.assertEqual(response.status, 400)
+                self.assertEqual(response.payload, {"error": "invalid_summary"})
+
+    def test_schema_downgrade_is_an_explicit_http_conflict(self):
+        import asyncio
+        import json
+
+        body = json.dumps(valid_payload()).encode()
+        class Content:
+            async def read(self, size): return body[:size]
+        class Request:
+            content_type = "application/json"
+            content_length = len(body)
+            content = Content()
+        class Manager:
+            active = True
+            async def async_accept(self, summary):
+                raise self_error("schema_downgrade")
+        def self_error(code): return self.integration.SummaryConflictError(code)
+        response = asyncio.run(self.http.GluteLogSummaryView(Manager()).post(Request()))
+        self.assertEqual(response.status, 409)
+        self.assertEqual(response.payload, {"error": "schema_downgrade"})
+
+    def test_invalid_food_name_is_not_reflected_in_http_error(self):
+        import asyncio
+        import json
+
+        private_name = "Private meal name"
+        payload = valid_payload_v2()
+        payload["data"]["food_log"]["entries"][0]["name"] = private_name + "\nInjected"
+        body = json.dumps(payload).encode()
+        class Content:
+            async def read(self, size): return body[:size]
+        class Request:
+            content_type = "application/json"
+            content_length = len(body)
+            content = Content()
+        class Manager:
+            active = True
+        response = asyncio.run(self.http.GluteLogSummaryView(Manager()).post(Request()))
+        self.assertEqual(response.status, 400)
+        self.assertEqual(response.payload, {"error": "invalid_summary"})
+        self.assertNotIn(private_name, json.dumps(response.payload))
 
     def test_github_publish_writes_only_allowlisted_summary_to_fixed_private_file(self):
         import asyncio
@@ -498,3 +674,197 @@ class IntegrationImportTests(unittest.TestCase):
         asyncio.run(exercise())
         self.assertEqual(len(store.saved), 1)
         self.assertEqual(manager.summary["source_id"], "device-id-abc")
+
+
+    def test_manager_preserves_v2_and_blocks_v1_downgrade(self):
+        import asyncio
+
+        class Store:
+            def __init__(self): self.saved = []
+            async def async_save(self, value): self.saved.append(value)
+
+        store = Store()
+        manager = self.integration.SummaryManager(store, None)
+        first_v1 = validation.validate_summary(valid_payload())
+        v2_raw = valid_payload_v2()
+        v2_raw["updated_at"] = "2026-12-23T15:21:00Z"
+        v2 = validation.validate_summary(v2_raw)
+        v1_after_v2_raw = valid_payload()
+        v1_after_v2_raw["updated_at"] = "2026-12-23T15:22:00Z"
+        v1_after_v2 = validation.validate_summary(v1_after_v2_raw)
+
+        async def exercise():
+            self.assertEqual(await manager.async_accept(first_v1), "saved")
+            self.assertEqual(await manager.async_accept(v2), "saved")
+            with self.assertRaises(self.integration.SummaryConflictError) as raised:
+                await manager.async_accept(v1_after_v2)
+            self.assertEqual(str(raised.exception), "schema_downgrade")
+
+        asyncio.run(exercise())
+        self.assertIn("food_log", manager.summary["data"])
+        self.assertEqual(manager.summary["data"]["food_log"]["entries"][0]["name"], "Oats")
+        self.assertEqual(len(store.saved), 2)
+
+    def test_startup_reloads_and_validates_persisted_v2_without_reset(self):
+        import asyncio
+
+        stored_payload = validation.validate_summary(valid_payload_v2())
+        stored = {key: stored_payload[key] for key in ("source_id", "updated_at", "data")}
+        stores = {}
+
+        class Store:
+            def __init__(self, hass, version, key):
+                self.key = key
+                self.value = stored if key.endswith(".summary") else None
+                stores[key] = self
+            async def async_load(self): return self.value
+            async def async_save(self, value): self.value = value
+            async def async_remove(self): self.value = None
+
+        class Http:
+            def register_view(self, view): pass
+        class ConfigEntries:
+            async def async_forward_entry_setups(self, entry, platforms): pass
+        class Hass:
+            def __init__(self):
+                self.data = {}
+                self.http = Http()
+                self.config_entries = ConfigEntries()
+        class Entry:
+            entry_id = "test-entry"
+            options = {}
+            data = {}
+            def async_on_unload(self, callback): pass
+            def add_update_listener(self, callback): return lambda: None
+
+        original_store = self.integration.Store
+        self.integration.Store = Store
+        try:
+            hass = Hass()
+            asyncio.run(self.integration.async_setup_entry(hass, Entry()))
+        finally:
+            self.integration.Store = original_store
+        manager = hass.data[self.integration.DOMAIN]["manager"]
+        self.assertEqual(manager.summary["data"]["food_log"], stored_payload["data"]["food_log"])
+        self.assertEqual(manager.summary["source_id"], "device-id-abc")
+
+    def test_startup_rejects_persisted_v2_timestamp_boundaries_cleanly(self):
+        import asyncio
+
+        class Http:
+            def register_view(self, view): pass
+        class ConfigEntries:
+            async def async_forward_entry_setups(self, entry, platforms): pass
+        class Hass:
+            def __init__(self): self.data, self.http, self.config_entries = {}, Http(), ConfigEntries()
+        class Entry:
+            entry_id, options, data = "bad-v2-entry", {}, {}
+            def async_on_unload(self, callback): pass
+            def add_update_listener(self, callback): return lambda: None
+
+        original_store = self.integration.Store
+        timestamps = (
+            "0001-01-01T00:00:00+00:00",
+            "0001-01-01T00:00:00+14:00",
+            "9999-12-31T23:59:59+00:00",
+            "9999-12-31T23:59:59-14:00",
+        )
+        try:
+            for timestamp in timestamps:
+                payload = valid_payload_v2()
+                payload["updated_at"] = timestamp
+                stored = {key: payload[key] for key in ("source_id", "updated_at", "data")}
+                class Store:
+                    def __init__(self, hass, version, key): self.key = key
+                    async def async_load(self): return stored if self.key.endswith(".summary") else None
+                    async def async_save(self, value): pass
+                    async def async_remove(self): pass
+                self.integration.Store = Store
+                with self.subTest(timestamp=timestamp):
+                    with self.assertRaises(self.integration.ConfigEntryNotReady):
+                        asyncio.run(self.integration.async_setup_entry(Hass(), Entry()))
+        finally:
+            self.integration.Store = original_store
+
+    def test_startup_keeps_persisted_v1_and_migrates_missing_sleep_date(self):
+        import asyncio
+
+        stored_v1 = valid_payload()
+        del stored_v1["data"]["sleep_date"]
+        stored = {key: stored_v1[key] for key in ("source_id", "updated_at", "data")}
+
+        class Store:
+            def __init__(self, hass, version, key): self.value = stored if key.endswith(".summary") else None
+            async def async_load(self): return self.value
+            async def async_save(self, value): self.value = value
+            async def async_remove(self): self.value = None
+        class Http:
+            def register_view(self, view): pass
+        class ConfigEntries:
+            async def async_forward_entry_setups(self, entry, platforms): pass
+        class Hass:
+            def __init__(self): self.data, self.http, self.config_entries = {}, Http(), ConfigEntries()
+        class Entry:
+            entry_id, options, data = "v1-entry", {}, {}
+            def async_on_unload(self, callback): pass
+            def add_update_listener(self, callback): return lambda: None
+
+        original_store = self.integration.Store
+        self.integration.Store = Store
+        try:
+            hass = Hass()
+            asyncio.run(self.integration.async_setup_entry(hass, Entry()))
+        finally:
+            self.integration.Store = original_store
+        manager = hass.data[self.integration.DOMAIN]["manager"]
+        self.assertEqual(manager.summary["source_id"], "device-id-abc")
+        self.assertIsNone(manager.summary["data"]["sleep_date"])
+        self.assertNotIn("food_log", manager.summary["data"])
+
+    def test_publisher_uses_v2_schema_and_preserves_validated_food_log(self):
+        import asyncio
+        import base64
+        import types
+
+        calls = []
+        class Response:
+            def __init__(self, status, payload=None): self.status, self.payload = status, payload
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def json(self): return self.payload
+        class Session:
+            def __init__(self): self.responses = [Response(200, {"private": True}), Response(200, {"sha": "sha123"}), Response(200, {})]
+            def get(self, url, **kwargs): calls.append(("GET", url, kwargs)); return self.responses.pop(0)
+            def put(self, url, **kwargs): calls.append(("PUT", url, kwargs)); return self.responses.pop(0)
+        publisher = self.github.GitHubSummaryPublisher(types.SimpleNamespace(session=Session()), "fine-grained-token")
+
+        async def exercise():
+            await publisher.async_publish(validation.validate_summary(valid_payload_v2()), "2026-12-23T15:30:00+00:00")
+        asyncio.run(exercise())
+        self.assertEqual(len(calls), 3)
+        document = json.loads(base64.b64decode(calls[2][2]["json"]["content"]))
+        self.assertEqual(document["schema_version"], 2)
+        self.assertEqual(document["summary"]["data"]["food_log"], valid_payload_v2()["data"]["food_log"])
+
+    def test_v1_publisher_contract_stays_schema_one(self):
+        import asyncio
+        import base64
+        import types
+
+        calls = []
+        class Response:
+            def __init__(self, status, payload=None): self.status, self.payload = status, payload
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): return False
+            async def json(self): return self.payload
+        class Session:
+            def __init__(self): self.responses = [Response(200, {"private": True}), Response(404), Response(201, {})]
+            def get(self, url, **kwargs): calls.append(("GET", url, kwargs)); return self.responses.pop(0)
+            def put(self, url, **kwargs): calls.append(("PUT", url, kwargs)); return self.responses.pop(0)
+        publisher = self.github.GitHubSummaryPublisher(types.SimpleNamespace(session=Session()), "fine-grained-token")
+        async def exercise():
+            await publisher.async_publish(validation.validate_summary(valid_payload()), "2026-12-23T15:30:00+00:00")
+        asyncio.run(exercise())
+        document = json.loads(base64.b64decode(calls[2][2]["json"]["content"]))
+        self.assertEqual(document["schema_version"], 1)
+        self.assertNotIn("food_log", document["summary"]["data"])
