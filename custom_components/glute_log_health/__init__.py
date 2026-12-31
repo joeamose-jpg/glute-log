@@ -123,6 +123,10 @@ class SummaryManager:
             if current is not None:
                 if incoming["source_id"] != current["source_id"]:
                     raise SummaryConflictError("source_conflict")
+                # A deployed v1 client has no food_log field. Never let it erase
+                # itemized v2 data with an otherwise newer full-snapshot update.
+                if "food_log" in current["data"] and "food_log" not in incoming["data"]:
+                    raise SummaryConflictError("schema_downgrade")
                 old_time = datetime.fromisoformat(current["updated_at"])
                 new_time = datetime.fromisoformat(incoming["updated_at"])
                 if new_time < old_time:
@@ -160,17 +164,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         try:
             stored = await store.async_load()
             if stored is not None:
+                if not isinstance(stored, dict):
+                    raise SummaryValidationError("Stored summary is invalid")
                 # Older persisted v1 summaries predate sleep_date; migrate them as unknown date.
                 if (
-                    isinstance(stored, dict)
-                    and isinstance(stored.get("data"), dict)
+                    isinstance(stored.get("data"), dict)
                     and "sleep_date" not in stored["data"]
                 ):
                     stored = {
                         **stored,
                         "data": {**stored["data"], "sleep_date": None},
                     }
-                stored = validate_summary({"version": 1, **stored})
+                stored_data = stored.get("data")
+                stored_version = 2 if isinstance(stored_data, dict) and "food_log" in stored_data else 1
+                if set(stored) != {"source_id", "updated_at", "data"}:
+                    raise SummaryValidationError("Stored summary is invalid")
+                stored = validate_summary({
+                    "version": stored_version,
+                    "source_id": stored["source_id"],
+                    "updated_at": stored["updated_at"],
+                    "data": stored["data"],
+                })
                 stored = {key: stored[key] for key in ("source_id", "updated_at", "data")}
         except (SummaryValidationError, TypeError, KeyError) as err:
             _LOGGER.error("Stored summary is invalid; refusing to start receiver")

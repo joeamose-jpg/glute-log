@@ -65,7 +65,7 @@ class GitHubSummaryPublisher:
     async def async_publish(self, summary: dict[str, Any], published_at: str) -> None:
         # This is the exact, validated allow-list accepted by the receiver, plus minimal metadata.
         document = {
-            "schema_version": 1,
+            "schema_version": 2 if "food_log" in summary["data"] else 1,
             "published_at": published_at,
             "summary": {
                 "source_id": summary["source_id"],

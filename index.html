@@ -516,6 +516,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   var STORE_KEY = "hermes-glute-log-v1";
   var SUMMARY_SOURCE_KEY = "hermes-glute-summary-source-v1";
   var SUMMARY_ENABLED_KEY = "hermes-glute-summary-enabled-v1";
+  var SUMMARY_FOOD_ENABLED_KEY = "hermes-glute-summary-food-enabled-v1";
+  var SUMMARY_RESTORE_BLOCKED_KEY = "hermes-glute-summary-restore-blocked-v1";
+  var SUMMARY_V2_ACCEPTED_KEY = "hermes-glute-summary-v2-accepted-url-v1";
   var SUMMARY_UPDATED_KEY = "hermes-glute-summary-updated-v1";
 
   // ---------- State ----------
@@ -534,7 +537,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   var sleepEditDate = null, sleepEditValue = "", weightEditId = null, weightEditDate = null, weightEditSt = "", weightEditLb = "", workoutEditId = null, workoutDraft = null;
   var restEnd = 0, restTimer = null;
   var haMsg = "", haErr = false, haBusy = false, haOpen = true;
-  var summaryEnabled = false, summaryMsg = "", summaryErr = false, summaryTimer = null, summaryDayTimer = null;
+  var summaryEnabled = false, summaryFoodEnabled = false, summaryV2AcceptedUrl = null, summaryMsg = "", summaryErr = false, summaryTimer = null, summaryDayTimer = null;
   var summaryInFlight = false, summaryPending = null, summaryActiveJson = null, summaryLastJson = null, summaryLastUpdatedMs = 0, summaryDayKey = null;
   // Lookup values are transient; nothing persists until explicit logging or local ingredient save.
   var fuelDraft = null;
@@ -737,7 +740,12 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     opts = opts || {}; opts.headers = { "Authorization": "Bearer " + h.token, "Content-Type": "application/json" };
     return fetch(h.url.replace(/\/+$/, "") + path, opts).then(function (r) {
       if (r.status === 401) throw new Error("Home Assistant rejected the token (401).");
-      if (r.status === 409 && path === "/api/glute_log_health/summary") throw new Error("Home Assistant rejected this summary (409 conflict). No overwrite was applied; sync again after resolving the conflict.");
+      if (r.status === 409 && path === "/api/glute_log_health/summary") return r.text().then(function (t) {
+        var body = null; try { body = JSON.parse(t); } catch (e) {}
+        var err = new Error("Home Assistant rejected this summary (409 conflict). No overwrite was applied; sync again after resolving the conflict.");
+        if (body && body.error) err.code = body.error;
+        throw err;
+      });
       if (!r.ok) throw new Error("Home Assistant replied " + r.status + ".");
       return r.text().then(function (t) {
         if (!t) return {};
@@ -748,24 +756,61 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   function summaryDateOk(s) { if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false; var d = new Date(s + "T00:00:00Z"); return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s; }
   function summaryOptedIn() {
     var optedIn = false;
-    try { optedIn = localStorage.getItem(SUMMARY_ENABLED_KEY) === "1"; } catch (e) {}
+    try { optedIn = localStorage.getItem(SUMMARY_ENABLED_KEY) === "1" && localStorage.getItem(SUMMARY_RESTORE_BLOCKED_KEY) !== "1"; } catch (e) {}
     summaryEnabled = optedIn;
     if (!optedIn) { clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null; }
     return optedIn;
   }
   function stopSummarySyncForImport() {
     summaryEnabled = false; clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
-    try { localStorage.setItem(SUMMARY_ENABLED_KEY, "0"); } catch (e) {}
+    try { localStorage.setItem(SUMMARY_ENABLED_KEY, "0"); localStorage.setItem(SUMMARY_FOOD_ENABLED_KEY, "0"); } catch (e) {}
+    summaryFoodEnabled = false;
     setSummaryStatus(summaryInFlight ? "Off after backup import. A request already in progress may still finish; no retry will be sent." : "Off after backup import. Re-enable explicitly if you want sync.", false);
   }
   function handleSummaryStorage(event) {
-    if (event && event.key !== null && event.key !== SUMMARY_ENABLED_KEY) return;
-    var wasEnabled = summaryEnabled;
-    summaryOptedIn();
-    var checkbox = document.getElementById("ha-summary-enabled");
+    if (event && event.key !== null && event.key !== SUMMARY_ENABLED_KEY && event.key !== SUMMARY_FOOD_ENABLED_KEY && event.key !== SUMMARY_RESTORE_BLOCKED_KEY && event.key !== SUMMARY_V2_ACCEPTED_KEY) return;
+    var wasEnabled = summaryEnabled, wasFoodEnabled = summaryFoodEnabled;
+    summaryOptedIn(); summaryFoodOptedIn();
+    var checkbox = document.getElementById("ha-summary-enabled"), foodCheckbox = document.getElementById("ha-food-enabled");
     if (checkbox) checkbox.checked = summaryEnabled;
-    if (!summaryEnabled) setSummaryStatus(summaryInFlight ? "Off in another tab. A request already in progress may still finish; no retry will be sent." : "Off in another tab. Nothing is sent.", false);
-    else if (!wasEnabled) { setSummaryStatus("Enabled in another tab. A fresh summary sync will run shortly.", false); requestFreshSummarySync(); }
+    if (foodCheckbox) foodCheckbox.checked = summaryFoodEnabled;
+    if (!summaryEnabled) {
+      if (wasEnabled) setSummaryStatus("Off in another tab. A request already in progress may still finish; no retry will be sent.", false);
+      return;
+    }
+    if (!wasEnabled) setSummaryStatus("Enabled in another tab. A fresh summary sync will run shortly.", false);
+    else if (wasFoodEnabled !== summaryFoodEnabled) setSummaryStatus(summaryFoodEnabled ? "Food-detail sharing enabled in another tab; sending v2 to this receiver." : "Food-detail sharing is off in another tab; future snapshots contain no food entries.", false);
+    if (!wasEnabled || wasFoodEnabled !== summaryFoodEnabled || (event && event.key === SUMMARY_V2_ACCEPTED_KEY)) requestFreshSummarySync();
+  }
+  function summaryFoodLog(todayDay) {
+    var windowDays = 7, maxEntries = 24, entries = [], truncated = false;
+    function macroOrNull(value) {
+      return typeof value === "number" && isFinite(value) && value >= 0 && value <= 100000 ? value : null;
+    }
+    for (var offset = windowDays - 1; offset >= 0; offset--) {
+      var dateValue = new Date(todayDay + "T12:00:00Z");
+      dateValue.setUTCDate(dateValue.getUTCDate() - offset);
+      var date = dateValue.toISOString().slice(0, 10);
+      if (!summaryDateOk(date) || date > todayDay) continue;
+      var dayEntries = fuelEntriesFor(date);
+      if (!Array.isArray(dayEntries) || !dayEntries.length) continue;
+      var start = Math.max(0, dayEntries.length - (maxEntries + 1));
+      if (start > 0) truncated = true;
+      for (var i = start; i < dayEntries.length; i++) {
+        var entry = dayEntries[i];
+        if (!entry || typeof entry !== "object") { truncated = true; continue; }
+        var originalName = typeof entry.n === "string" ? entry.n : "";
+        var name = originalName.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 80);
+        if (!name) { truncated = true; continue; }
+        if (name.length !== originalName.trim().length) truncated = true;
+        entries.push({
+          date: date, name: name, kcal: macroOrNull(entry.k), protein_g: macroOrNull(entry.p),
+          carbs_g: macroOrNull(entry.c), fat_g: macroOrNull(entry.f)
+        });
+        if (entries.length > maxEntries) { entries.shift(); truncated = true; }
+      }
+    }
+    return { window_days: windowDays, truncated: truncated, entries: entries };
   }
   function summaryData() {
     var nowDay = today(), currentWeek = weekKey(nowDay), latest = null, count = 0;
@@ -784,25 +829,52 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       var totalsNow = fuelTotals(todayEntries);
       nutritionDate = nowDay; calories = Math.round(totalsNow.k); protein = Math.round(totalsNow.p * 10) / 10;
     }
-    return {
+    var data = {
       last_workout_date: latest ? latest.date : null,
       last_workout_type: latest ? latest.type : null,
       workouts_this_week: Math.max(0, Math.floor(count)),
       workout_goal: perWeek() === 3 ? 3 : 2,
-      sleep_date: sleepDate,
-      sleep_hours: sleepHours,
-      nutrition_date: nutritionDate,
-      calories: calories,
-      protein: protein
+      sleep_date: sleepDate, sleep_hours: sleepHours,
+      nutrition_date: nutritionDate, calories: calories, protein: protein
     };
+    if (summaryFoodOptedIn()) data.food_log = summaryFoodLog(nowDay);
+    return data;
   }
-  function summaryPayload(sourceId, updatedAt, data) {
-    return { version: 1, source_id: sourceId, updated_at: updatedAt, data: {
+  function summaryPayload(sourceId, updatedAt, data, transport) {
+    transport = transport || summaryTransport(data);
+    return { version: transport.version, source_id: sourceId, updated_at: updatedAt, data: transport.data };
+  }
+  function summaryTransport(data) {
+    var foodEnabled = summaryFoodOptedIn(), v2 = foodEnabled || summaryV2Accepted();
+    var clean = {
       last_workout_date: data.last_workout_date, last_workout_type: data.last_workout_type,
       workouts_this_week: data.workouts_this_week, workout_goal: data.workout_goal,
       sleep_date: data.sleep_date, sleep_hours: data.sleep_hours, nutrition_date: data.nutrition_date,
       calories: data.calories, protein: data.protein
-    } };
+    };
+    if (!v2) return { version: 1, data: clean };
+    clean.food_log = foodEnabled && data.food_log ? data.food_log : { window_days: 7, truncated: false, entries: [] };
+    return { version: 2, data: clean };
+  }
+  function summaryReceiverAddress() {
+    try { return new URL(S.settings.ha.url).href.replace(/\/+$/, ""); } catch (e) { return ""; }
+  }
+  function summaryFoodOptedIn() {
+    var optedIn = false;
+    try { optedIn = localStorage.getItem(SUMMARY_FOOD_ENABLED_KEY) === "1"; } catch (e) {}
+    summaryFoodEnabled = optedIn; return optedIn;
+  }
+  function summaryV2Accepted() {
+    var receiver = summaryReceiverAddress();
+    if (!receiver) return false;
+    if (summaryV2AcceptedUrl === receiver) return true;
+    try { if (localStorage.getItem(SUMMARY_V2_ACCEPTED_KEY) === receiver) { summaryV2AcceptedUrl = receiver; return true; } } catch (e) {}
+    return false;
+  }
+  function markSummaryV2Accepted(receiver) {
+    if (!receiver) return false;
+    summaryV2AcceptedUrl = receiver;
+    try { localStorage.setItem(SUMMARY_V2_ACCEPTED_KEY, receiver); return true; } catch (e) { return false; }
   }
   function setSummaryStatus(msg, err) {
     summaryMsg = msg; summaryErr = !!err;
@@ -867,21 +939,33 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   function queueSummarySync(data) {
     if (!summaryOptedIn()) return;
     if (!summarySecure()) { setSummaryStatus("Enable only over HTTPS, with an HTTPS Home Assistant address.", true); return; }
-    var dataJson = JSON.stringify(data);
+    var transport = summaryTransport(data), dataJson = JSON.stringify(transport);
     if (summaryInFlight) {
       if (dataJson === summaryActiveJson) { summaryPending = null; return; }
-      if (summaryPending && dataJson === JSON.stringify(summaryPending)) return;
+      if (summaryPending && JSON.stringify(summaryTransport(summaryPending)) === dataJson) return;
       summaryPending = data; setSummaryStatus("Summary update queued…", false); return;
     }
     summaryInFlight = true; summaryActiveJson = dataJson;
-    var payload;
-    try { payload = summaryPayload(getSummarySourceId(), nextSummaryTimestamp(), data); }
+    var payload, receiver = summaryReceiverAddress();
+    try { payload = summaryPayload(getSummarySourceId(), nextSummaryTimestamp(), data, transport); }
     catch (e) { summaryInFlight = false; summaryActiveJson = null; setSummaryStatus(e.message || "Secure device ID unavailable.", true); return; }
     if (!summaryOptedIn()) { summaryInFlight = false; summaryActiveJson = null; return; }
     setSummaryStatus("Syncing private summary…", false);
     haFetch("/api/glute_log_health/summary", { method: "POST", body: JSON.stringify(payload) })
-      .then(function () { if (summaryOptedIn()) setSummaryStatus("Summary synced at " + hm(new Date()) + ".", false); })
-      .catch(function (e) { if (summaryOptedIn()) setSummaryStatus(e.message + " It will retry after a later summary change or manual sync.", true); })
+      .then(function (response) {
+        if (payload.version === 2) {
+          if (response && (response.status === "saved" || response.status === "duplicate")) {
+            var persisted = markSummaryV2Accepted(receiver);
+            if (summaryOptedIn()) setSummaryStatus(persisted ? "Summary synced at " + hm(new Date()) + ". V2 is remembered for this receiver; switching food sharing off sends an empty food log." : "V2 was accepted, but this browser could not remember the receiver version. Keep the receiver upgraded before any other tab syncs.", !persisted);
+          } else if (summaryOptedIn()) setSummaryStatus("Home Assistant did not confirm v2 acceptance. Food-detail mode remains unconfirmed; check that its receiver is upgraded.", true);
+        } else if (summaryOptedIn()) setSummaryStatus("Summary synced at " + hm(new Date()) + ".", false);
+      })
+      .catch(function (e) {
+        if (e && e.code === "schema_downgrade") {
+          markSummaryV2Accepted(receiver);
+          if (summaryOptedIn()) { setSummaryStatus("Home Assistant already has v2 data. Retrying with v2 so the saved snapshot is not downgraded.", false); summaryPending = summaryData(); }
+        } else if (summaryOptedIn()) setSummaryStatus(e.message + " It will retry after a later summary change or manual sync.", true);
+      })
       .then(function () {
         summaryInFlight = false; summaryActiveJson = null;
         if (!summaryOptedIn()) { summaryPending = null; return; }
@@ -1209,7 +1293,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       '<div><div class="label" style="margin-bottom:6px">Calendars that hold your shifts</div>' + cals + '</div>' +
       '<div class="two"><div><div class="label" style="margin-bottom:6px">Add sessions to</div><select id="ha-target" aria-label="Calendar to add sessions to">' + tgt + '</select></div><div><div class="label" style="margin-bottom:6px">Session time</div><span class="field"><input id="ha-time" type="time" value="' + esc(h.time) + '"></span></div></div>' +
       '<label class="check"><input type="checkbox" id="ha-auto"' + (h.autoPush ? " checked" : "") + '>Keep this calendar up to date automatically</label><p class="hint">Adds, moves and removes only events named Workout A (home) or Workout B (home) in that calendar, whenever your shifts or sessions change while the app is open. Your shift calendar is never changed.</p><button class="btn small" type="button" id="ha-push">Update calendar now</button>' +
-      '<section><div class="label">Private health summary sync</div><label class="check"><input type="checkbox" id="ha-summary-enabled"' + (summaryEnabled ? " checked" : "") + '>Allow workout, sleep and nutrition summary sync</label><p class="hint">Off by default. When enabled, this browser sends only your last workout date and type, this week’s workout count and goal, latest sleep date and hours, and today’s calories and protein to this Home Assistant when the app opens, resumes, or the summary changes. Private GitHub check-ins require the Home Assistant integration to be separately enabled in its configuration; only then is the summary sent to your private repository and made available to Toqi. GitHub keeps previous versions, and all Home Assistant users may be able to see the summary. Turn this checkbox off to stop browser-to-Home-Assistant sends; turn off the separate Home Assistant integration option to stop private-repository check-ins. This does not upload your full workout or food history, and your token is never backed up. Your device ID is stored separately on this phone and is not included in app backups.</p><button class="btn small" type="button" id="ha-summary-sync">Sync summary now</button><p class="status' + (summaryErr ? " err" : "") + '" id="ha-summary-status">' + esc(summaryMsg || (summaryEnabled ? "Enabled. A fresh summary sync will run shortly." : "Off. Nothing is sent.")) + '</p></section>' +
+      '<section><div class="label">Private health summary sync</div><label class="check"><input type="checkbox" id="ha-summary-enabled"' + (summaryEnabled ? " checked" : "") + '>Allow private workout, sleep and nutrition summary sync</label><p class="hint">Off by default. When enabled, this browser sends your last workout date and type, this week’s workout count and goal, latest sleep date and hours, and today’s calories and protein to this Home Assistant when the app opens, resumes, or the summary changes. Food names are not included unless you separately turn on food-detail sharing below. This goes only to the private health-summary endpoint, not shift-calendar or dashboard sync. Private GitHub check-ins require the Home Assistant integration to be separately enabled in its configuration; only then is the summary sent to your private repository and made available to Toqi. All Home Assistant users may be able to see the current summary. Your token is never backed up. Your device ID and sharing choices are stored separately on this phone and are not included in app backups.</p><label class="check"><input type="checkbox" id="ha-food-enabled"' + (summaryFoodEnabled ? " checked" : "") + '>Separately allow food-detail sharing (off by default)</label><p class="hint">This sends food names and per-entry calories, protein, carbs and fat for the last 7 days, capped at the 24 newest entries. Missing macros are null; a reported zero stays 0. Enable only after Home Assistant’s health-summary receiver has been upgraded for v2: older receivers reject this payload. Turning food sharing off stops real food entries in future snapshots; after this receiver accepts v2, the app keeps sending an empty food log so it never downgrades the saved schema. The next successful sync clears food details from the current Home Assistant and GitHub summary, but older copies may remain in private GitHub history. Your saved meals on this device are not deleted. An in-flight request may still complete.</p><button class="btn small" type="button" id="ha-summary-sync">Sync summary now</button><p class="status' + (summaryErr ? " err" : "") + '" id="ha-summary-status">' + esc(summaryMsg || (summaryEnabled ? "Enabled. A fresh summary sync will run shortly." : "Off. Nothing is sent.")) + '</p></section>' +
       '<p class="hint">Your token stays on this phone and is left out of backups. Use a token made just for this app.</p>' +
       '<details><summary>One-time Home Assistant setup</summary><div><p class="cue">Browsers only allow this site to talk to Home Assistant if you permit it. Add this to your configuration.yaml, merging it into your existing http: section if you have one, then restart Home Assistant. Your address must be https, such as your Nabu Casa link.</p><pre class="cfg">http:\n  cors_allowed_origins:\n    - https://joeamose-jpg.github.io</pre><p class="cue">Create the token in Home Assistant under your profile, then Security, then Long-lived access tokens.</p></div></details>' +
       '</div></details>';
@@ -1812,11 +1896,11 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       '</div><p class="status err" id="backup-preview-warning">Restore replaces your current app data; it does not merge. Your current Home Assistant address and token are kept. Home Assistant sync and automatic calendar updates will be turned off.</p><div class="seg"><button type="button" id="bk-cancel">Cancel</button><button class="btn armed" type="button" id="bk-confirm">Replace this device’s data</button></div><p class="status' + (backupImportError ? ' err' : '') + '" aria-live="polite" id="backup-restore-status">' + esc(backupImportError) + '</p></div></section>';
   }
   function commitBackupImport(candidate) {
-    var previous = S, priorRaw, priorSummary, backupRaw, serialized, imported, storeWriteAttempted = false;
+    var previous = S, priorRaw, priorSummary, priorFood, backupRaw, serialized, imported, storeWriteAttempted = false;
     try {
       if (backupRestoreConflict || localStorage.getItem(STORE_KEY) !== backupRestoreExpectedRaw) throw new Error("Saved app data changed after this backup was previewed. Restore was cancelled; reload and review the backup again.");
     } catch (checkError) { throw checkError && checkError.message ? checkError : new Error("Could not verify saved app data; restore was cancelled."); }
-    try { priorRaw = localStorage.getItem(STORE_KEY); priorSummary = localStorage.getItem(SUMMARY_ENABLED_KEY); }
+    try { priorRaw = localStorage.getItem(STORE_KEY); priorSummary = localStorage.getItem(SUMMARY_ENABLED_KEY); priorFood = localStorage.getItem(SUMMARY_FOOD_ENABLED_KEY); }
     catch (readError) { throw new Error("Could not read current device storage. Restore was not applied."); }
     var currentForRecovery;
     try {
@@ -1837,13 +1921,14 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       if (localStorage.getItem(BACKUP_RECOVERY_KEY) !== backupRaw) throw new Error("Safety copy could not be verified.");
       // Disable external summary writes before publishing the replacement state to other tabs.
       localStorage.setItem(SUMMARY_ENABLED_KEY, "0");
-      if (localStorage.getItem(SUMMARY_ENABLED_KEY) !== "0") throw new Error("Could not verify that Home Assistant summary sync is off.");
+      localStorage.setItem(SUMMARY_FOOD_ENABLED_KEY, "0");
+      if (localStorage.getItem(SUMMARY_ENABLED_KEY) !== "0" || localStorage.getItem(SUMMARY_FOOD_ENABLED_KEY) !== "0") throw new Error("Could not verify that Home Assistant summary and food-detail sync are off.");
       if (backupRestoreConflict || localStorage.getItem(STORE_KEY) !== backupRestoreExpectedRaw) throw new Error("Saved app data changed while restore was being confirmed. Restore was cancelled.");
       storeWriteAttempted = true;
       localStorage.setItem(STORE_KEY, serialized);
       if (localStorage.getItem(STORE_KEY) !== serialized) throw new Error("Restored data could not be verified in device storage.");
       S = imported;
-      summaryEnabled = false; clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
+      summaryEnabled = false; summaryFoodEnabled = false; clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
       clearTimeout(summaryDayTimer); summaryDayTimer = null;
       clearTimeout(recTimer); recTimer = null; recAgain = false;
       setSummaryStatus(summaryInFlight ? "Off after backup restore. A request already in progress may still finish; no retry will be sent." : "Off after backup restore. Re-enable explicitly if wanted.", false);
@@ -1865,8 +1950,19 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         if (priorSummary === null) localStorage.removeItem(SUMMARY_ENABLED_KEY); else localStorage.setItem(SUMMARY_ENABLED_KEY, priorSummary);
         if (localStorage.getItem(SUMMARY_ENABLED_KEY) !== priorSummary) rollbackOk = false;
       } catch (summaryRollbackError) { rollbackOk = false; }
+      try {
+        if (priorFood === null) localStorage.removeItem(SUMMARY_FOOD_ENABLED_KEY); else localStorage.setItem(SUMMARY_FOOD_ENABLED_KEY, priorFood);
+        if (localStorage.getItem(SUMMARY_FOOD_ENABLED_KEY) !== priorFood) rollbackOk = false;
+      } catch (foodRollbackError) { rollbackOk = false; }
+      summaryEnabled = priorSummary === "1"; summaryFoodEnabled = priorFood === "1";
+      if (!rollbackOk) {
+        // If consent rollback is uncertain, prohibit all sync so a later empty v2 cannot erase the remote food snapshot.
+        try { localStorage.setItem(SUMMARY_RESTORE_BLOCKED_KEY, "1"); } catch (blockError) {}
+        try { localStorage.setItem(SUMMARY_ENABLED_KEY, "0"); } catch (disableError) {}
+        summaryEnabled = false; clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
+      }
       S = previous;
-      throw new Error((err && err.message ? err.message : "Storage failed.") + (rollbackOk ? " Restore was not applied; current data was rolled back. A token-free safety copy remains when storage allowed it." : " Restore could not be verified and storage rollback failed. Keep this page open; export any accessible data before reloading. The token-free safety copy may help recovery."));
+      throw new Error((err && err.message ? err.message : "Storage failed.") + (rollbackOk ? " Restore was not applied; current data was rolled back. A token-free safety copy remains when storage allowed it." : " Restore could not be verified and storage rollback failed. Sync is blocked until food sharing is explicitly re-enabled; keep this page open and export any accessible data before reloading. The token-free safety copy may help recovery."));
     }
   }
   function cancelBackupImport() { pendingBackupImport = null; backupRestoreExpectedRaw = null; backupRestoreConflict = false; render(); }
@@ -1944,10 +2040,30 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (workoutDraft && t.id === "workout-type") { workoutDraft.type = t.value; return; }
     if (workoutDraft && t.id === "workout-energy") { workoutDraft.energy = t.value; return; }
     if (workoutDraft && t.id === "workout-mot") { workoutDraft.mot = t.value; return; }
+    if (t.id === "ha-food-enabled") {
+      summaryFoodEnabled = !!t.checked;
+      try {
+        localStorage.setItem(SUMMARY_FOOD_ENABLED_KEY, summaryFoodEnabled ? "1" : "0");
+        if (summaryFoodEnabled) localStorage.removeItem(SUMMARY_RESTORE_BLOCKED_KEY);
+      } catch (e) {}
+      if (summaryOptedIn()) {
+        setSummaryStatus(summaryFoodEnabled ? "Food-detail sharing selected. This sends v2 only; upgrade the Home Assistant receiver first." : (summaryV2Accepted() ? "Food-detail sharing is off. Future v2 snapshots contain an empty food log; repository history remains." : "Food-detail sharing is off. No food entries are sent."), false);
+        requestFreshSummarySync();
+      } else setSummaryStatus(summaryFoodEnabled ? "Food-detail sharing is selected, but summary sync is off; nothing is sent yet." : "Food-detail sharing is off.", false);
+      return;
+    }
     if (t.id === "ha-summary-enabled") {
       summaryEnabled = !!t.checked;
       try { localStorage.setItem(SUMMARY_ENABLED_KEY, summaryEnabled ? "1" : "0"); } catch (err) { summaryEnabled = false; }
       summaryOptedIn();
+      var restoreBlocked = false;
+      try { restoreBlocked = localStorage.getItem(SUMMARY_RESTORE_BLOCKED_KEY) === "1"; } catch (blockReadError) {}
+      if (restoreBlocked && t.checked) {
+        try { localStorage.setItem(SUMMARY_ENABLED_KEY, "0"); } catch (blockWriteError) {}
+        summaryEnabled = false; t.checked = false; clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
+        setSummaryStatus("Sync remains blocked after a failed restore. Re-enable food-detail sharing first to clear the safety block.", true);
+        return;
+      }
       if (!summaryEnabled) {
         clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
         setSummaryStatus(summaryInFlight ? "Off. A request already in progress may still finish; no retry will be sent." : "Off. Nothing is sent.", false);
@@ -2196,7 +2312,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });
   }
   loadLocal();
-  try { summaryEnabled = localStorage.getItem(SUMMARY_ENABLED_KEY) === "1"; } catch (e) { summaryEnabled = false; }
+  summaryOptedIn();
+  summaryFoodOptedIn();
   summaryLastJson = JSON.stringify(summaryData());
   summaryDayKey = today();
   haOpen = !S.settings.ha.url;

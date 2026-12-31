@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Glute Log Health Summary",
-        "description": "Enable the authenticated local receiver for the Glute Log app. Data is stored in Home Assistant and exposed to authorized HA users. No summary is received until the app's sync is enabled."
+        "description": "Enable the authenticated local receiver for the Glute Log app. Data is stored in Home Assistant and exposed to authorized HA users. V2 app sync may include up to 24 named food entries from seven calendar days. No summary is received until the app's sync is enabled."
       },
       "reconfigure": {
         "title": "Release current device",
@@ -19,7 +19,7 @@
     "step": {
       "init": {
         "title": "Optional private GitHub check-ins",
-        "description": "Publishing is off by default. When enabled, only the accepted summary is written to {repository}/summary.json. Disabling publishing does not erase summaries already saved in GitHub or its commit history. Keep the repository private. Use a fine-grained token limited to this private repository with Contents read/write and Metadata read access. Never paste the token into chat. {token_hint} A saved token exists: {token_configured}.",
+        "description": "Publishing is off by default. When enabled, the validated accepted summary is written to {repository}/summary.json; v2 summaries can include food names and per-entry nutrition from up to seven calendar days. Disabling publishing does not erase summaries already saved in GitHub or its commit history. Keep the repository private. Use a fine-grained token limited to this private repository with Contents read/write and Metadata read access. Never paste the token into chat. {token_hint} A saved token exists: {token_configured}.",
         "data": {
           "publish_enabled": "Enable private GitHub publishing",
           "github_token": "Fine-grained GitHub token"

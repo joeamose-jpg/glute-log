@@ -198,7 +198,7 @@ class OpenFoodFactsView(HomeAssistantView):
 
 
 class GluteLogSummaryView(HomeAssistantView):
-    """Accept only bounded, authenticated version-1 summary POSTs."""
+    """Accept only bounded, authenticated v1/v2 summary POSTs."""
 
     url = "/api/glute_log_health/summary"
     name = "api:glute_log_health:summary"
