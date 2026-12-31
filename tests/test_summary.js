@@ -16,7 +16,8 @@ function declaration(name) {
   return app.slice(start, end === -1 ? app.length : end);
 }
 function makeContext(extra) {
-  const context = Object.assign({ console, SUMMARY_RESTORE_BLOCKED_KEY: "restore-blocked" }, extra || {});
+  const context = Object.assign({ console, storageWriter: true, storageWriterGeneration: 1, summaryAbortController: null, localReadFailed: false, saveFailed: false, setLocalSaveStatus() {}, setLastSaveMessage() {}, recordSummarySuccess() {}, SUMMARY_RESTORE_BLOCKED_KEY: "restore-blocked" }, extra || {});
+  context.summaryWriterCurrent = context.summaryWriterCurrent || function (generation) { return context.storageWriter && generation === context.storageWriterGeneration; };
   context.fuelEntriesFor = context.fuelEntriesFor || function (date) {
     const state = context.S || {};
     const day = state.fuelDays && state.fuelDays[date];
@@ -250,12 +251,12 @@ test("device source ID uses crypto and remains outside app data", () => {
 test("save schedules a debounced sync only when the summary actually changes and opt-in is on", () => {
   const scheduled = [], state = { summary: { count: 2 }, savedAt: 0 }, store = new Map([["enabled", "1"]]);
   const context = makeContext({
-    S: state, STORE_KEY: "app", SUMMARY_ENABLED_KEY: "enabled", SUMMARY_FOOD_ENABLED_KEY: "food-enabled", summaryEnabled: true, summaryFoodEnabled: true,
+    S: state, STORE_KEY: "app", storageWriter: true, lastSeenStoredRaw: null, SUMMARY_ENABLED_KEY: "enabled", SUMMARY_FOOD_ENABLED_KEY: "food-enabled", summaryEnabled: true, summaryFoodEnabled: true,
     summaryData: () => state.summary, summaryLastJson: JSON.stringify({ count: 2 }),
     scheduleSummarySync() { scheduled.push(true); }, clearTimeout() {}, summaryTimer: null, summaryFreshTimer: null,
     localStorage: { getItem: k => store.get(k) || null, setItem: (k, v) => store.set(k, String(v)) }
   });
-  vm.runInContext([declaration("summaryOptedIn"), declaration("save")].join("\n"), context);
+  vm.runInContext([declaration("summaryOptedIn"), declaration("safeStorageWrite"), declaration("save")].join("\n"), context);
   context.save();
   assert.equal(scheduled.length, 0, "unrelated save must not sync");
   context.S.summary = { count: 3 };

@@ -14,6 +14,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap">
 <style>
+  .local-save-status,.app-update-status { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--line2); color: var(--muted); font-size: 12px; }
+  .local-save-status.err { border-color: #7a3232; color: var(--warn); }
+  .app-update-status { color: var(--accent); }
 
 /* Layout: one narrow column of bordered panels, dashed banner on top, bottom tab bar, sticky rest timer. Dark teal terminal look, single theme by choice. */
 :root {
@@ -204,6 +207,18 @@ select { width: 100%; min-width: 0; background: rgba(0,0,0,.25); border: 1px sol
 .day:first-child { border-top: 0; }
 .day .d { font-family: var(--font-mono); font-size: 12px; color: var(--muted); line-height: 1.3; }
 .day .t { font-family: var(--font-mono); font-size: 12px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.progress-cal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.progress-cal-head b { text-align: center; font-family: var(--font-mono); font-size: 13px; }
+.progress-cal-head button { min-height: 40px; padding: 6px 9px; background: transparent; border: 1px solid var(--line2); color: var(--fg); font-family: var(--font-mono); }
+.progress-cal-head button:disabled { opacity: .35; }
+.progress-grid { display: grid; grid-template-columns: repeat(7, minmax(0,1fr)); gap: 4px; }
+.progress-weekday { text-align: center; color: var(--muted); font: 10px var(--font-mono); padding: 3px 0; }
+.progress-day { min-width: 0; min-height: 48px; padding: 4px 1px; display: grid; align-content: start; justify-items: center; gap: 3px; background: transparent; border: 1px solid var(--line); color: var(--fg); }
+.progress-day[aria-pressed="true"] { border-color: var(--accent); background: var(--accentbg); }
+.progress-day:disabled { opacity: .35; }
+.progress-day .pc-num { font: 12px var(--font-mono); }
+.progress-day .pc-mark { color: var(--accent); font: 8px var(--font-mono); letter-spacing: -.04em; white-space: nowrap; }
+.progress-legend { display: flex; flex-wrap: wrap; gap: 6px 10px; color: var(--muted); font: 10px var(--font-mono); }
 .pill.warn { color: var(--warn); border-color: #7a5a20; }
 .pill.plan { color: var(--accent); background: var(--accentbg); border-color: var(--accent); }
 .badges { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
@@ -232,15 +247,26 @@ details > div { padding: 14px; display: grid; gap: 12px; }
 .record-ex { border-top:1px solid var(--line); padding-top:10px; display:grid; gap:8px; }
 .record-set { display:grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) auto; gap:8px; align-items:center; }
 pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px solid var(--line); font-family: var(--font-mono); font-size: 12px; overflow-x: auto; color: var(--fg); user-select: all; }
+.storage-lock-gate { position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center; padding: 20px; background: rgba(12, 18, 16, .96); color: var(--fg); }
+.storage-lock-gate[hidden] { display: none; }
+.storage-lock-card { width: min(100%, 440px); padding: 20px; border: 1px solid var(--line2); border-radius: 16px; background: var(--card); }
+.storage-lock-card h2 { margin: 0 0 10px; font-size: 18px; }
+.storage-lock-card p { color: var(--muted); line-height: 1.5; }
+.storage-lock-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 </style>
 </head>
 <body>
-<div class="wrap">
+<div class="storage-lock-gate" id="storage-lock-gate" role="status" aria-live="polite">
+  <section class="storage-lock-card"><h2 id="storage-lock-title">Checking safe device access</h2><p id="storage-lock-message">The app is waiting to confirm this tab is the only one allowed to save your data.</p><div class="storage-lock-actions"><button class="btn" type="button" id="storage-lock-export" hidden>Export a backup</button><button class="btn" type="button" id="storage-lock-recovery" hidden>Export recovery copy</button><button class="btn" type="button" id="storage-lock-retry" hidden>Reload this tab</button></div></section>
+</div>
+<div class="wrap" inert aria-hidden="true">
   <div class="top"><button class="menu-btn" id="menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="drawer"><span class="burger" aria-hidden="true"></span></button><h1>Hermes // Glute log</h1><span class="sub" id="today-label"></span></div>
+  <p class="local-save-status" id="local-save-status" role="status" aria-live="polite">Checking device storage…</p>
+  <p class="app-update-status" id="app-update-status" role="status" aria-live="polite" hidden></p>
   <main id="view"></main>
 </div>
-<div class="scrim" id="scrim" hidden></div>
-<aside class="drawer" id="drawer" aria-label="Menu" hidden>
+<div class="scrim" id="scrim" hidden inert aria-hidden="true"></div>
+<aside class="drawer" id="drawer" aria-label="Menu" hidden inert aria-hidden="true">
   <div class="dh"><span class="label">Menu</span><button class="btn small" id="menu-close" type="button">Close</button></div>
   <button class="item-btn" type="button" data-go="today">Today</button>
   <button class="item-btn" type="button" data-go="plan">Plan and level-up</button>
@@ -250,15 +276,15 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   <button class="item-btn" type="button" id="m-export">Export backup</button>
   <button class="item-btn" type="button" id="m-import">Import backup</button>
   <button class="item-btn" type="button" id="m-refresh">Refresh app</button>
-  <p class="hint ver">Hermes glute log v5</p>
+  <p class="hint ver">Hermes glute log v2.0.0</p>
 </aside>
-<div class="rest" id="rest" hidden>
+<div class="rest" id="rest" hidden inert aria-hidden="true">
   <span class="label">Rest</span><span class="time" id="rest-time">01:15</span>
   <button class="btn small" id="rest-add" type="button">+15 s</button>
   <button class="btn small" id="rest-skip" type="button">Skip</button>
 </div>
-<div class="toast" id="toast" role="status" hidden></div>
-<nav class="tabs" id="tabs" aria-label="Sections">
+<div class="toast" id="toast" role="status" hidden inert aria-hidden="true"></div>
+<nav class="tabs" id="tabs" aria-label="Sections" inert aria-hidden="true">
   <button type="button" data-tab="today">Today</button>
   <button type="button" data-tab="plan">Plan</button>
   <button type="button" data-tab="week">Week</button>
@@ -267,6 +293,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
 </nav>
 
 <script src="data/cofid-foods.js"></script>
+<script src="data/workout-library.js"></script>
 <script>
 (function () {
   "use strict";
@@ -514,17 +541,21 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   var REST_SECONDS = 75;
   // Preserve the existing device-local storage key and synchronous save format.
   var STORE_KEY = "hermes-glute-log-v1";
+  var STORAGE_WRITER_LOCK = "hermes-glute-log-v1-writer";
+  var storageWriter = false, storageWriterGeneration = 0;
   var SUMMARY_SOURCE_KEY = "hermes-glute-summary-source-v1";
   var SUMMARY_ENABLED_KEY = "hermes-glute-summary-enabled-v1";
   var SUMMARY_FOOD_ENABLED_KEY = "hermes-glute-summary-food-enabled-v1";
   var SUMMARY_RESTORE_BLOCKED_KEY = "hermes-glute-summary-restore-blocked-v1";
   var SUMMARY_V2_ACCEPTED_KEY = "hermes-glute-summary-v2-accepted-url-v1";
   var SUMMARY_UPDATED_KEY = "hermes-glute-summary-updated-v1";
+  var SUMMARY_LAST_SUCCESS_KEY = "hermes-glute-summary-last-success-v1";
+  var summaryLastSuccessMs = 0;
 
   // ---------- State ----------
   function blank() {
     return {
-      sessions: [], weights: [], drafts: {}, intake: { date: "", entries: [] }, fuelDays: {}, fuelReconciled: {}, dayLog: {}, sleep: {},
+      sessions: [], weights: [], measurements: [], drafts: {}, exerciseLibrary: [], routines: [], intake: { date: "", entries: [] }, fuelDays: {}, fuelReconciled: {}, dayLog: {}, sleep: {},
       meals: [], customIng: [], build: { name: "", servings: 1, lines: [], editId: null },
       badges: {}, manualBusy: {}, pushed: {},
       settings: { kcal: null, protein: null, perWeek: 2, ha: { url: "", token: "", kw: "shift, work", cals: [], calList: [], target: "", time: "18:00", autoPush: false, cache: null } },
@@ -532,13 +563,14 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     };
   }
   var S = blank();
+  var localReadFailed = false, saveFailed = false, localSaveMsg = "Checking device storage…", lastSeenStoredRaw = null;
   var pendingBackupImport = null, backupImportError = "", backupRestoreExpectedRaw = null, backupRestoreConflict = false;
-  var tab = "today", viewType = null, monthSel = 0, fuelDate = today(), fuelEditId = null;
-  var sleepEditDate = null, sleepEditValue = "", weightEditId = null, weightEditDate = null, weightEditSt = "", weightEditLb = "", workoutEditId = null, workoutDraft = null;
+  var tab = "today", viewType = null, monthSel = 0, progressMonthShift = 0, progressSelectedDate = null, fuelDate = today(), fuelEditId = null;
+  var sleepEditDate = null, sleepEditValue = "", weightEditId = null, weightEditDate = null, weightEditSt = "", weightEditLb = "", workoutEditId = null, workoutDraft = null, exerciseEditId = null, routineEditId = null, routineDraft = null;
   var restEnd = 0, restTimer = null;
   var haMsg = "", haErr = false, haBusy = false, haOpen = true;
   var summaryEnabled = false, summaryFoodEnabled = false, summaryV2AcceptedUrl = null, summaryMsg = "", summaryErr = false, summaryTimer = null, summaryDayTimer = null;
-  var summaryInFlight = false, summaryPending = null, summaryActiveJson = null, summaryLastJson = null, summaryLastUpdatedMs = 0, summaryDayKey = null;
+  var summaryInFlight = false, summaryPending = null, summaryActiveJson = null, summaryLastJson = null, summaryLastUpdatedMs = 0, summaryDayKey = null, summaryAbortController = null;
   // Lookup values are transient; nothing persists until explicit logging or local ingredient save.
   var fuelDraft = null;
   var cofidLookup = { query: "", items: [], status: "" };
@@ -587,8 +619,15 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (!Array.isArray(raw)) return [];
     return raw.map(function (e) {
       if (!e || typeof e !== "object") return null;
-      var vals = [e.k, e.p, e.c, e.f].map(function (v) { var n = Number(v); return isFinite(n) && n >= 0 ? n : 0; });
-      return { id: typeof e.id === "string" && e.id ? e.id : fuelId(), n: String(e.n || "Food").slice(0, 80), k: vals[0], p: vals[1], c: vals[2], f: vals[3] };
+      var keys = ["k", "p", "c", "f"], unknown = keys.filter(function (key) { var raw = e[key], n = Number(raw); return !((typeof raw === "number" || typeof raw === "string" && raw.trim() !== "") && isFinite(n) && n >= 0); });
+      if (Array.isArray(e.unknown)) e.unknown.forEach(function (key) { if (keys.indexOf(key) >= 0 && unknown.indexOf(key) < 0) unknown.push(key); });
+      var vals = keys.map(function (key) { var n = Number(e[key]); return isFinite(n) && n >= 0 ? n : 0; });
+      var clean = { id: typeof e.id === "string" && e.id ? e.id : fuelId(), n: String(e.n || "Food").slice(0, 80), k: vals[0], p: vals[1], c: vals[2], f: vals[3] };
+      if (unknown.length) clean.unknown = unknown;
+      if (typeof e.source === "string" && e.source) clean.source = e.source.slice(0, 160);
+      if (typeof e.copiedFromDate === "string" && validFuelDate(e.copiedFromDate, true)) clean.copiedFromDate = e.copiedFromDate;
+      if (typeof e.copiedFromId === "string" && e.copiedFromId.length <= 200) clean.copiedFromId = e.copiedFromId;
+      return clean;
     }).filter(Boolean);
   }
   function migrateFuelState(state) {
@@ -609,29 +648,82 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     return changed;
   }
 
-  function loadLocal() {
+  function setLocalSaveStatus(message, error) {
+    localSaveMsg = message;
+    var el = document.getElementById("local-save-status");
+    if (el) { el.textContent = message; el.className = "local-save-status" + (error ? " err" : ""); el.setAttribute("role", error ? "alert" : "status"); el.setAttribute("aria-live", error ? "assertive" : "polite"); }
+  }
+  function safeStorageWrite(storage, key, raw) {
+    try { storage.setItem(key, raw); if (storage.getItem(key) !== raw) throw new Error("Stored data could not be verified."); return { ok: true, error: null }; }
+    catch (error) { return { ok: false, error: error }; }
+  }
+  function localStorageErrorText(error) {
+    var quota = error && (error.name === "QuotaExceededError" || error.name === "NS_ERROR_DOM_QUOTA_REACHED" || error.code === 22 || error.code === 1014);
+    return quota ? "Device storage is full. Your latest changes are not saved; export a backup and free device storage before continuing." : "Could not save to device storage. Your latest changes are not saved; keep this page open and export a backup if needed.";
+  }
+  function setLastSaveMessage(ms) {
+    setLocalSaveStatus(ms ? "Saved on this device · " + new Date(ms).toLocaleString("en-GB") : "No saved data yet · changes will save on this device.", false);
+  }
+  function acquireStorageWriter(onResult) {
+    var finished = false;
+    function report(owned, reason) { if (finished) return; finished = true; onResult(owned, reason); }
+    if (!navigator.locks || typeof navigator.locks.request !== "function") { report(false, "unsupported"); return; }
     try {
-      var raw = localStorage.getItem(STORE_KEY); if (!raw) return;
+      Promise.resolve(navigator.locks.request(STORAGE_WRITER_LOCK, { mode: "exclusive", ifAvailable: true }, function (lock) {
+        if (!lock) { report(false, "busy"); return; }
+        storageWriter = true; storageWriterGeneration++; report(true, "acquired");
+        // Keep the exclusive Web Lock for this document's lifetime. Existing save() callers remain synchronous.
+        return new Promise(function () {});
+      })).catch(function () {
+        if (storageWriter) {
+          storageWriter = false; storageWriterGeneration++;
+          if (summaryAbortController) { try { summaryAbortController.abort(); } catch (e) {} summaryAbortController = null; }
+          clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null; summaryInFlight = false; summaryActiveJson = null;
+        }
+        report(false, "error");
+      });
+    } catch (error) {
+      if (storageWriter) { storageWriter = false; storageWriterGeneration++; }
+      report(false, "error");
+    }
+  }
+  function loadLocal(allowWrites) {
+    try {
+      var raw = localStorage.getItem(STORE_KEY); lastSeenStoredRaw = raw; if (!raw) { setLastSaveMessage(0); return; }
       var p = JSON.parse(raw), b = blank();
+      if (!p || typeof p !== "object" || Array.isArray(p)) throw new Error("Saved app data has an invalid format.");
       S = Object.assign(b, p);
       S.settings = Object.assign(b.settings, p.settings || {});
       S.settings.ha = Object.assign(blank().settings.ha, (p.settings || {}).ha || {});
       S.build = Object.assign(blank().build, p.build || {});
+      var seenExerciseIds = Object.create(null);
+      S.exerciseLibrary = (Array.isArray(p.exerciseLibrary) ? p.exerciseLibrary : []).map(WorkoutLibrary.normalizeExercise).filter(function (e) { if (!e || seenExerciseIds[e.id]) return false; seenExerciseIds[e.id] = true; return true; });
+      var loadedCatalog = allExercises();
+      S.routines = (Array.isArray(p.routines) ? p.routines : []).map(function (r) { return WorkoutLibrary.normalizeRoutine(r, loadedCatalog); }).filter(Boolean);
       if (p.protein && !p.intake) { S.intake = { date: p.protein.date, entries: (p.protein.items || []).map(function (i) { return { n: i.n, k: 0, p: i.g, c: 0, f: 0 }; }) }; }
-      if (migrateFuelState(S)) { try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) {} }
       sortHistory();
-    } catch (e) {}
+      if (migrateFuelState(S) && allowWrites) { var migrated = JSON.stringify(S); if (localStorage.getItem(STORE_KEY) !== lastSeenStoredRaw) { saveFailed = true; setLocalSaveStatus("Saved data changed in another tab. Nothing was overwritten; keep this page open and export your changes before reloading.", true); return; } var migrationWrite = safeStorageWrite(localStorage, STORE_KEY, migrated); if (!migrationWrite.ok) { saveFailed = true; setLocalSaveStatus(localStorageErrorText(migrationWrite.error), true); return; } lastSeenStoredRaw = migrated; }
+      setLastSaveMessage(S.savedAt);
+    } catch (e) { localReadFailed = true; setLocalSaveStatus("Could not read saved app data. It has not been overwritten; export or restore data before refreshing.", true); }
   }
   function save() {
-    S.savedAt = Date.now(); try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) {}
+    if (!storageWriter) { saveFailed = true; setLocalSaveStatus("This tab is read-only because it does not hold the device storage lock. No changes were written; export a backup or close other tabs and reopen the app.", true); return false; }
+    if (localReadFailed) { saveFailed = true; setLocalSaveStatus("Could not read saved app data. No changes have been written; keep this page open and export or restore before refreshing.", true); return false; }
+    try { if (localStorage.getItem(STORE_KEY) !== lastSeenStoredRaw) { saveFailed = true; setLocalSaveStatus("Saved data changed in another tab. Nothing was overwritten. Keep this page open and export your changes before reloading.", true); return false; } } catch (error) { saveFailed = true; setLocalSaveStatus("Could not check device storage. Your changes were not saved; keep this page open.", true); return false; }
+    var previousSavedAt = S.savedAt, candidate = Date.now(), raw;
+    try { var next = Object.assign({}, S, { savedAt: candidate }); raw = JSON.stringify(next); }
+    catch (error) { saveFailed = true; setLocalSaveStatus("Could not prepare a device save. Your latest changes are not saved; keep this page open and export a backup.", true); return false; }
+    var result = safeStorageWrite(localStorage, STORE_KEY, raw);
+    if (!result.ok) { S.savedAt = previousSavedAt; saveFailed = true; setLocalSaveStatus(localStorageErrorText(result.error), true); return false; }
+    lastSeenStoredRaw = raw; S.savedAt = candidate; saveFailed = false; setLastSaveMessage(candidate);
     var current = JSON.stringify(summaryData());
     if (summaryLastJson !== null && current !== summaryLastJson && summaryOptedIn()) scheduleSummarySync();
-    summaryLastJson = current;
+    summaryLastJson = current; return true;
   }
 
   // ---------- Training logic ----------
   function lastSession(type) { var out = null; S.sessions.forEach(function (s) { if (s.type === type && (!out || s.date >= out.date)) out = s; }); return out; }
-  function nextType() { var last = latestRecord(S.sessions); return !last || last.type === "B" ? "A" : "B"; }
+  function nextType() { var eligible = S.sessions.filter(function (x) { return x && (x.type === "A" || x.type === "B"); }); var last = latestRecord(eligible); return !last || last.type === "B" ? "A" : "B"; }
   function lastEx(type, id) { var s = lastSession(type); if (!s) return null; for (var i = 0; i < s.ex.length; i++) if (s.ex[i].id === id) return s.ex[i]; return null; }
   function weekCounts() { var c = {}; S.sessions.forEach(function (s) { var k = weekKey(s.date); c[k] = (c[k] || 0) + 1; }); return c; }
   function perWeek() { return S.settings.perWeek === 3 ? 3 : 2; }
@@ -644,7 +736,25 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
   function kgToStLb(kg) { var lb = kg * 2.20462, st = Math.floor(lb / 14), r = Math.round(lb - st * 14); if (r === 14) { st++; r = 0; } return st + " st " + r + " lb"; }
   function curKg() { var w = latestRecord(S.weights); return w ? w.kg : 51; }
-  function planEx(id) { var out = null; ["A", "B"].forEach(function (t) { PLAN[t].ex.forEach(function (e) { if (e.id === id) out = e; }); }); return out; }
+  function allExercises() { return PLAN.A.ex.concat(PLAN.B.ex, S.exerciseLibrary || []); }
+  function planEx(id) { var out = null; allExercises().forEach(function (e) { if (e.id === id) out = e; }); return out; }
+  function routineById(id) { return (S.routines || []).filter(function (r) { return r.id === id; })[0] || null; }
+  function routineAlternatives(e) { return WorkoutLibrary.alternatives(e, allExercises()); }
+  function workoutExerciseInfoHtml(x) {
+    var e = planEx(x.id) || x;
+    var videoUrl = e.videoUrl || ('https://www.youtube.com/results?search_query=' + encodeURIComponent(e.name + ' exercise demonstration'));
+    return (e.side ? '<div class="hint">Per side</div>' : '') + (e.cue ? '<div class="hint">' + esc(e.cue) + '</div>' : '') + '<a href="' + esc(videoUrl) + '" target="_blank" rel="noopener noreferrer">' + (e.videoUrl ? 'Open optional video' : 'Find demonstration videos on YouTube') + '</a>' + (!e.videoUrl ? '<div class="hint">Search results are external and not individually checked.</div>' : '');
+  }
+  function customProgressionText(e, target) {
+    target = target || e;
+    var sets = Number(target.sets), lo = Number(target.lo), hi = Number(target.hi), unit = e.unit === "sec" ? "seconds" : "reps";
+    if (!Number.isInteger(sets) || sets < 1 || !Number.isFinite(lo) || !Number.isFinite(hi) || lo < 1 || hi < lo) return "Routine-specific targets are unavailable; use the saved routine targets and progress gradually.";
+    var found = null;
+    S.sessions.slice().sort(chronological).reverse().some(function (session) { found = (session.ex || []).filter(function (x) { return x.id === e.id; })[0] || null; return !!found; });
+    if (!found) return "No log yet. This routine targets " + sets + " sets of " + lo + "–" + hi + " " + unit + ". Build gradually within that range.";
+    var logged = (found.sets || []).map(function (set) { return set.reps + (set.load ? " @ " + set.load + " kg" : ""); }).join(" / ");
+    return "Last log: " + logged + ". Historical routine targets were not saved, so progression advice for this entry is unavailable.";
+  }
 
   function draftFor(type) {
     var d = S.drafts[type];
@@ -803,9 +913,10 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         var name = originalName.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 80);
         if (!name) { truncated = true; continue; }
         if (name.length !== originalName.trim().length) truncated = true;
+        function entryMacro(key) { return Array.isArray(entry.unknown) && entry.unknown.indexOf(key) >= 0 ? null : macroOrNull(entry[key]); }
         entries.push({
-          date: date, name: name, kcal: macroOrNull(entry.k), protein_g: macroOrNull(entry.p),
-          carbs_g: macroOrNull(entry.c), fat_g: macroOrNull(entry.f)
+          date: date, name: name, kcal: entryMacro("k"), protein_g: entryMacro("p"),
+          carbs_g: entryMacro("c"), fat_g: entryMacro("f")
         });
         if (entries.length > maxEntries) { entries.shift(); truncated = true; }
       }
@@ -815,9 +926,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   function summaryData() {
     var nowDay = today(), currentWeek = weekKey(nowDay), latest = null, count = 0;
     S.sessions.forEach(function (s) {
-      if (!s || (s.type !== "A" && s.type !== "B") || !summaryDateOk(s.date)) return;
+      if (!s || (s.type !== "A" && s.type !== "B" && s.type !== "C") || !summaryDateOk(s.date)) return;
       if (weekKey(s.date) === currentWeek) count++;
-      if (!latest || s.date >= latest.date) latest = s;
+      if ((s.type === "A" || s.type === "B") && (!latest || s.date >= latest.date)) latest = s;
     });
     var sleepDate = null, sleepHours = null;
     Object.keys(S.sleep || {}).sort().forEach(function (d) {
@@ -825,7 +936,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       if (summaryDateOk(d) && isFinite(v) && v > 0 && (!sleepDate || d > sleepDate)) { sleepDate = d; sleepHours = v; }
     });
     var nutritionDate = null, calories = null, protein = null, todayEntries = fuelEntriesFor(nowDay);
-    if (todayEntries.length) {
+    if (todayEntries.length && !todayEntries.some(function (e) { return e.unknown && (e.unknown.indexOf("k") >= 0 || e.unknown.indexOf("p") >= 0); })) {
       var totalsNow = fuelTotals(todayEntries);
       nutritionDate = nowDay; calories = Math.round(totalsNow.k); protein = Math.round(totalsNow.p * 10) / 10;
     }
@@ -839,6 +950,27 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     };
     if (summaryFoodOptedIn()) data.food_log = summaryFoodLog(nowDay);
     return data;
+  }
+  function summaryPreviewText() {
+    var d = summaryData(), foodOn = summaryFoodOptedIn();
+    var text = (summaryOptedIn() ? "Ready to send" : "Sync is off; nothing is sent") + ": workout " + (d.last_workout_date ? d.last_workout_date + " (" + d.last_workout_type + ")" : "none") +
+      "; this week " + d.workouts_this_week + "/" + d.workout_goal + " (custom workouts count toward total; last workout type/date above reports A/B only)" + "; sleep " + (d.sleep_date ? d.sleep_date + " · " + d.sleep_hours + " hours" : "none") +
+      "; today’s nutrition " + (d.nutrition_date ? d.calories + " kcal, " + d.protein + " g protein" : "no entries");
+    if (foodOn) {
+      var entries = d.food_log && d.food_log.entries || [];
+      text += "; food details enabled: " + entries.length + " recent entries (names and per-entry macros, up to 24 in 7 days)";
+    } else text += "; food names and per-entry details are off";
+    return text + ". The Home Assistant token is not part of the preview or backup.";
+  }
+  function summaryLastSuccessText() {
+    return summaryLastSuccessMs ? "Last successful summary sync · " + new Date(summaryLastSuccessMs).toLocaleString("en-GB") : "No successful summary sync recorded on this device yet.";
+  }
+  function refreshSummaryPreview() {
+    var preview = document.getElementById("ha-summary-preview"); if (preview) preview.textContent = summaryPreviewText();
+  }
+  function recordSummarySuccess() {
+    summaryLastSuccessMs = Date.now();
+    try { localStorage.setItem(SUMMARY_LAST_SUCCESS_KEY, String(summaryLastSuccessMs)); return true; } catch (e) { return false; }
   }
   function summaryPayload(sourceId, updatedAt, data, transport) {
     transport = transport || summaryTransport(data);
@@ -879,7 +1011,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   function setSummaryStatus(msg, err) {
     summaryMsg = msg; summaryErr = !!err;
     var el = document.getElementById("ha-summary-status");
-    if (el) { el.textContent = msg; el.className = "status" + (err ? " err" : ""); }
+    if (el) { el.textContent = msg; el.className = "status" + (err ? " err" : ""); el.setAttribute("role", err ? "alert" : "status"); el.setAttribute("aria-live", err ? "assertive" : "polite"); }
+    var last = document.getElementById("ha-summary-last-success"); if (last) last.textContent = summaryLastSuccessText();
   }
   function summarySecure() {
     if (!window.isSecureContext || location.protocol !== "https:") return false;
@@ -903,15 +1036,18 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     try { localStorage.setItem(SUMMARY_UPDATED_KEY, String(summaryLastUpdatedMs)); } catch (e) {}
     return new Date(summaryLastUpdatedMs).toISOString();
   }
+  function summaryWriterCurrent(generation) { return storageWriter && generation === storageWriterGeneration; }
   function scheduleSummarySync() {
-    if (!summaryOptedIn()) return;
+    if (!storageWriter || !summaryOptedIn()) return;
     clearTimeout(summaryTimer);
-    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryOptedIn()) queueSummarySync(summaryData()); }, 700);
+    var generation = storageWriterGeneration;
+    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryWriterCurrent(generation) && summaryOptedIn()) queueSummarySync(summaryData()); }, 700);
   }
   function requestFreshSummarySync() {
-    if (!summaryOptedIn()) return;
+    if (!storageWriter || !summaryOptedIn()) return;
     clearTimeout(summaryTimer);
-    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryOptedIn()) queueSummarySync(summaryData()); }, 500);
+    var generation = storageWriterGeneration;
+    summaryTimer = setTimeout(function () { summaryTimer = null; if (summaryWriterCurrent(generation) && summaryOptedIn()) queueSummarySync(summaryData()); }, 500);
   }
   function scheduleSummaryDateRefresh() {
     clearTimeout(summaryDayTimer);
@@ -926,18 +1062,19 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       var current = JSON.stringify(summaryData());
       if (current !== summaryLastJson) {
         summaryLastJson = current;
-        if (summaryOptedIn()) scheduleSummarySync();
+        if (storageWriter && summaryOptedIn()) scheduleSummarySync();
       }
     }
     scheduleSummaryDateRefresh();
   }
   function onSummaryResume() {
-    if (document.visibilityState === "hidden") return;
+    if (!storageWriter || document.visibilityState === "hidden") return;
     refreshSummaryDate();
     requestFreshSummarySync();
   }
   function queueSummarySync(data) {
-    if (!summaryOptedIn()) return;
+    if (!storageWriter || !summaryOptedIn()) return;
+    var generation = storageWriterGeneration;
     if (!summarySecure()) { setSummaryStatus("Enable only over HTTPS, with an HTTPS Home Assistant address.", true); return; }
     var transport = summaryTransport(data), dataJson = JSON.stringify(transport);
     if (summaryInFlight) {
@@ -949,25 +1086,33 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var payload, receiver = summaryReceiverAddress();
     try { payload = summaryPayload(getSummarySourceId(), nextSummaryTimestamp(), data, transport); }
     catch (e) { summaryInFlight = false; summaryActiveJson = null; setSummaryStatus(e.message || "Secure device ID unavailable.", true); return; }
-    if (!summaryOptedIn()) { summaryInFlight = false; summaryActiveJson = null; return; }
+    if (!summaryWriterCurrent(generation) || !summaryOptedIn()) { summaryInFlight = false; summaryActiveJson = null; return; }
     setSummaryStatus("Syncing private summary…", false);
-    haFetch("/api/glute_log_health/summary", { method: "POST", body: JSON.stringify(payload) })
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    summaryAbortController = controller;
+    var options = { method: "POST", body: JSON.stringify(payload) };
+    if (controller) options.signal = controller.signal;
+    haFetch("/api/glute_log_health/summary", options)
       .then(function (response) {
+        if (!summaryWriterCurrent(generation)) return;
         if (payload.version === 2) {
           if (response && (response.status === "saved" || response.status === "duplicate")) {
-            var persisted = markSummaryV2Accepted(receiver);
+            var persisted = markSummaryV2Accepted(receiver); recordSummarySuccess();
             if (summaryOptedIn()) setSummaryStatus(persisted ? "Summary synced at " + hm(new Date()) + ". V2 is remembered for this receiver; switching food sharing off sends an empty food log." : "V2 was accepted, but this browser could not remember the receiver version. Keep the receiver upgraded before any other tab syncs.", !persisted);
           } else if (summaryOptedIn()) setSummaryStatus("Home Assistant did not confirm v2 acceptance. Food-detail mode remains unconfirmed; check that its receiver is upgraded.", true);
-        } else if (summaryOptedIn()) setSummaryStatus("Summary synced at " + hm(new Date()) + ".", false);
+        } else if (summaryOptedIn()) { recordSummarySuccess(); setSummaryStatus("Summary synced at " + hm(new Date()) + ".", false); }
       })
       .catch(function (e) {
+        if (!summaryWriterCurrent(generation)) return;
         if (e && e.code === "schema_downgrade") {
           markSummaryV2Accepted(receiver);
           if (summaryOptedIn()) { setSummaryStatus("Home Assistant already has v2 data. Retrying with v2 so the saved snapshot is not downgraded.", false); summaryPending = summaryData(); }
         } else if (summaryOptedIn()) setSummaryStatus(e.message + " It will retry after a later summary change or manual sync.", true);
       })
       .then(function () {
+        if (!summaryWriterCurrent(generation)) return;
         summaryInFlight = false; summaryActiveJson = null;
+        if (summaryAbortController === controller) summaryAbortController = null;
         if (!summaryOptedIn()) { summaryPending = null; return; }
         if (summaryPending) { var next = summaryPending; summaryPending = null; queueSummarySync(next); }
       });
@@ -1051,8 +1196,44 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
 
   // ---------- Nutrition ----------
-  function tKcal() { return S.settings.kcal || Math.round((curKg() * 35 + 300) / 50) * 50; }
+  function targetBasis() { var w = latestRecord(S.weights); return w ? 'latest saved weigh-in (' + w.kg.toFixed(1) + ' kg)' : 'rough 51 kg starter weight (save a weigh-in to personalize)'; }
+  function estimatedKcalRange() { var kg = curKg(); return { low: Math.round((kg * 30 + 200) / 50) * 50, high: Math.round((kg * 35 + 300) / 50) * 50 }; }
+  function tKcal() { return S.settings.kcal || Math.round((curKg() * 32.5 + 250) / 50) * 50; }
   function tProt() { return S.settings.protein || Math.round(curKg() * 1.8); }
+  function fuelWeeklyTrend() {
+    var known = [];
+    for (var i = 6; i >= 0; i--) {
+      var d = addDays(today(), -i), entries = fuelEntriesFor(d), totals = null;
+      if (fuelHasDayLog(d) && S.fuelReconciled[d] === 'keep') totals = { k: Number(S.dayLog[d].k), p: Number(S.dayLog[d].p) };
+      else if (!fuelNeedsReconcile(d) && entries.length && !entries.some(function (e) { return e.unknown && (e.unknown.indexOf("k") >= 0 || e.unknown.indexOf("p") >= 0); })) totals = fuelTotals(entries);
+      else if (!fuelNeedsReconcile(d) && fuelHasDayLog(d) && !S.fuelReconciled[d]) totals = { k: Number(S.dayLog[d].k), p: Number(S.dayLog[d].p) };
+      if (totals && isFinite(totals.k) && isFinite(totals.p)) known.push(totals);
+    }
+    return { known: known.length, avgK: known.length ? avg(known.map(function (x) { return x.k; })) : null, avgP: known.length ? avg(known.map(function (x) { return x.p; })) : null };
+  }
+  function fuelWeeklyTrendHtml() {
+    var w = fuelWeeklyTrend();
+    return '<div class="item"><div class="main"><b>Last 7 days · ' + w.known + ' of 7 days with usable totals</b><div class="meta">Average on logged days: ' + (w.known ? r0(w.avgK) + ' kcal and ' + r0(w.avgP) + ' g protein' : 'no complete daily totals yet') + ' · ' + (7 - w.known) + ' days missing, unresolved, or incomplete</div></div></div><p class="hint">Unlogged days and unresolved summaries are excluded, never counted as zero. These averages describe only days with saved nutrition data.</p>';
+  }
+  function vegetarianIdeasHtml() {
+    return '<p class="cue">Optional vegetarian meal ideas: lentil or chickpea curry with rice; bean-and-cheese baked potato; cottage-cheese toast; seitan or Quorn with noodles; peanut-butter porridge or toast. Choose what suits you; these are ideas, not personalized medical advice.</p><details><summary>Simple shopping ideas</summary><div><p class="hint">Lentils, chickpeas, beans, seitan or Quorn, milk or cottage cheese, bread, potatoes, rice/noodles, and peanut butter. Check product labels for exact nutrition and allergens.</p></div></details>';
+  }
+  function copyPreviousDayFoods() {
+    var prev = addDays(fuelDate, -1), entries = fuelEntriesFor(prev);
+    if (!entries.length) return 0;
+    if (!fuelCanMutate(fuelDate)) return -1;
+    S.fuelDays[fuelDate] = S.fuelDays[fuelDate] || { entries: [] };
+    var destination = S.fuelDays[fuelDate].entries, added = 0;
+    entries.forEach(function (e, entryIndex) {
+      var sourceId = e.id == null ? 'legacy-' + entryIndex : String(e.id);
+      var alreadyCopied = destination.some(function (x) { return x.copiedFromDate === prev && x.copiedFromId === sourceId; });
+      if (alreadyCopied) return;
+      destination.push({ id: fuelId(), n: String(e.n || 'Food').slice(0, 80), k: Number(e.k), p: Number(e.p), c: Number(e.c), f: Number(e.f), source: e.source ? 'Copied from ' + prev + ' · ' + String(e.source).slice(0, 120) : 'Copied from ' + prev + ' · original source not recorded', unknown: Array.isArray(e.unknown) ? e.unknown.slice() : [], copiedFromDate: prev, copiedFromId: sourceId });
+      added++;
+    });
+    if (added) { updDay(fuelDate); save(); }
+    return added;
+  }
   function allIng() { return DEFAULT_ING.concat(S.customIng); }
   function ingById(id) { var a = allIng(); for (var i = 0; i < a.length; i++) if (a[i].id === id) return a[i]; return null; }
   function missingIngredientIds(lines) {
@@ -1102,19 +1283,44 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   function updDay(d) {
     if (fuelHasDayLog(d) && S.fuelReconciled[d] === "keep") return;
     if (fuelNeedsReconcile(d)) return;
-    var t = fuelTotals(fuelEntriesFor(d)); S.dayLog[d] = { k: r0(t.k), p: r0(t.p) };
+    var dayEntries = fuelEntriesFor(d), unknownTotals = dayEntries.some(function (e) { return e.unknown && (e.unknown.indexOf("k") >= 0 || e.unknown.indexOf("p") >= 0); });
+    if (unknownTotals) { delete S.dayLog[d]; if (S.fuelReconciled[d] !== "replace") S.fuelReconciled[d] = "itemized"; return; }
+    var t = fuelTotals(dayEntries); S.dayLog[d] = { k: r0(t.k), p: r0(t.p) };
     if (S.fuelReconciled[d] !== "replace") S.fuelReconciled[d] = "itemized";
   }
-  function logEntry(n, m, d) {
+  function logEntry(n, m, d, source) {
     d = d || fuelDate || today();
     if (!validFuelDate(d, true) || !fuelCanMutate(d)) return false;
-    var name = String(n || "").trim(), vals = [m && m.k, m && m.p, m && m.c, m && m.f].map(function (v) { var x = Number(v); return isFinite(x) && x >= 0 && x <= 100000 ? x : null; });
+    var name = String(n || "").trim(), keys = ["k", "p", "c", "f"], unknown = [], vals = keys.map(function (key) { var v = m && m[key]; if (v === null || v === undefined) { unknown.push(key); return 0; } var x = Number(v); return isFinite(x) && x >= 0 && x <= 100000 ? x : null; });
     if (!name || name.length > 80 || vals.some(function (x) { return x === null; })) return false;
     S.fuelDays[d] = S.fuelDays[d] || { entries: [] };
-    S.fuelDays[d].entries.push({ id: fuelId(), n: name, k: r0(vals[0]), p: r1(vals[1]), c: r1(vals[2]), f: r1(vals[3]) });
+    var entry = { id: fuelId(), n: name, k: r0(vals[0]), p: r1(vals[1]), c: r1(vals[2]), f: r1(vals[3]), source: String(source || 'Manual entry · values entered by user').slice(0, 160) };
+    if (unknown.length) entry.unknown = unknown;
+    S.fuelDays[d].entries.push(entry);
     updDay(d); save(); return true;
   }
-  function macText(m) { return r0(m.k) + " kcal · P " + r0(m.p) + " · C " + r0(m.c) + " · F " + r0(m.f); }
+  function macText(m) { function value(key, suffix) { return m.unknown && m.unknown.indexOf(key) >= 0 ? 'not recorded' : r0(m[key]) + suffix; } return value("k", " kcal") + " · P " + value("p", " g") + " · C " + value("c", " g") + " · F " + value("f", " g"); }
+  function fuelEditValue(entry, key) { return entry.unknown && entry.unknown.indexOf(key) >= 0 ? "" : entry[key]; }
+  function updateFuelEntry(entry, newName, values) {
+    var keys = ["k", "p", "c", "f"], unknown = Array.isArray(entry.unknown) ? entry.unknown.slice() : [], corrected = false;
+    if (!newName || newName.length > 80 || !Array.isArray(values) || values.length !== keys.length) return false;
+    for (var i = 0; i < keys.length; i++) {
+      var value = values[i];
+      if (value === null) { if (unknown.indexOf(keys[i]) < 0) return false; }
+      else if (typeof value !== "number" || !isFinite(value) || value < 0 || value > 100000) return false;
+    }
+    for (var j = 0; j < keys.length; j++) {
+      var key = keys[j], next = values[j], wasUnknown = unknown.indexOf(key) >= 0;
+      if (next === null) continue;
+      if (wasUnknown || Number(entry[key]) !== next) corrected = true;
+      entry[key] = key === "k" ? r0(next) : r1(next);
+      if (wasUnknown) unknown.splice(unknown.indexOf(key), 1);
+    }
+    entry.n = newName;
+    if (unknown.length) entry.unknown = unknown; else delete entry.unknown;
+    if (corrected) entry.source = (String(entry.source || "Not recorded (older entry)") + " · values corrected by user").slice(0, 160);
+    return true;
+  }
 
   // ---------- Stats, awards, summaries ----------
   function pbEvents() {
@@ -1183,6 +1389,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     search: '<svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/></svg>',
     clock: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
     trend: '<svg class="ico" viewBox="0 0 24 24"><path d="M3 17l6-6 4 4 8-9"/></svg>',
+    heart: '<svg class="ico" viewBox="0 0 24 24"><path d="M20.8 8.7c0 5.5-8.8 11-8.8 11s-8.8-5.5-8.8-11A4.7 4.7 0 0 1 12 6.5a4.7 4.7 0 0 1 8.8 2.2z"/></svg>',
     cup: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 8h12v6a5 5 0 0 1-5 5h-2a5 5 0 0 1-5-5zM17 10h2a2 2 0 0 1 0 4h-2"/></svg>',
     list: '<svg class="ico" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1"/></svg>',
     cal: '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
@@ -1245,6 +1452,80 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     return h + '</div>';
   }
 
+  function beginRoutineEdit(id) {
+    var r = id ? routineById(id) : null;
+    routineEditId = r ? r.id : null;
+    routineDraft = r ? { name: r.name, items: r.items.map(function (x) { return { exerciseId: x.exerciseId, sets: x.sets, lo: x.lo, hi: x.hi }; }) } : { name: "", items: [] };
+    render();
+  }
+  function addRoutineExercise() {
+    if (!routineDraft) return;
+    var id = document.getElementById("routine-ex-choice").value, e = planEx(id);
+    if (!e) { toast("Choose an exercise first"); return; }
+    if (routineDraft.items.some(function (x) { return x.exerciseId === id; })) { toast("That exercise is already listed"); return; }
+    routineDraft.items.push({ exerciseId: id, sets: e.sets || 3, lo: e.lo || 8, hi: e.hi || 12 }); render();
+  }
+  function substituteRoutineExercise(index) {
+    if (!routineDraft) return;
+    var select = document.querySelector('[data-routine-swap-choice="' + index + '"]'), next = select && select.value;
+    if (!next || routineDraft.items.some(function (x, i) { return i !== index && x.exerciseId === next; })) { toast("Choose an unused alternative"); return; }
+    var e = planEx(next); if (!e) return;
+    routineDraft.items[index] = { exerciseId: e.id, sets: e.sets || routineDraft.items[index].sets, lo: e.lo || routineDraft.items[index].lo, hi: e.hi || routineDraft.items[index].hi };
+    render();
+  }
+  function saveCustomRoutine() {
+    if (!routineDraft) return;
+    var name = document.getElementById("routine-name").value.trim();
+    var clean = WorkoutLibrary.normalizeRoutine({ id: routineEditId || newRecordId("r", S.routines), name: name, items: routineDraft.items }, allExercises());
+    if (!clean) { toast("Add a name and valid exercises and targets"); return; }
+    if (routineEditId) S.routines = S.routines.filter(function (r) { return r.id !== routineEditId; });
+    S.routines.push(clean); routineEditId = null; routineDraft = null; save(); render(); toast("Routine saved");
+  }
+  function removeCustomRoutine(id) {
+    S.routines = S.routines.filter(function (r) { return r.id !== id; });
+    if (routineEditId === id) { routineEditId = null; routineDraft = null; }
+    save(); render();
+  }
+  function saveLibraryExercise() {
+    var old = exerciseEditId ? planEx(exerciseEditId) : null;
+    var e = WorkoutLibrary.normalizeExercise({ id: exerciseEditId || newRecordId("e", S.exerciseLibrary), name: document.getElementById("lib-name").value, category: document.getElementById("lib-category").value, sets: Number(document.getElementById("lib-sets").value), lo: Number(document.getElementById("lib-low").value), hi: Number(document.getElementById("lib-high").value), unit: document.getElementById("lib-unit").value, side: document.getElementById("lib-side").checked, cue: document.getElementById("lib-cue").value, videoUrl: document.getElementById("lib-video").value });
+    if (!e || (old && ["slgb", "bss", "sq", "pu", "slr", "plk", "ht", "rl", "rdl", "row", "pike", "db"].indexOf(e.id) >= 0)) { toast("Check the exercise details and HTTPS video link"); return; }
+    S.exerciseLibrary = (S.exerciseLibrary || []).filter(function (x) { return x.id !== e.id; }); S.exerciseLibrary.push(e);
+    exerciseEditId = null; save(); render(); toast("Exercise saved");
+  }
+  function removeLibraryExercise(id) {
+    if ((S.routines || []).some(function (r) { return r.items.some(function (x) { return x.exerciseId === id; }); })) { toast("Remove it from saved routines first"); return; }
+    S.exerciseLibrary = S.exerciseLibrary.filter(function (e) { return e.id !== id; });
+    if (exerciseEditId === id) exerciseEditId = null;
+    save(); render();
+  }
+  function launchRoutine(id) {
+    var r = routineById(id); if (!r) return;
+    tab = "log"; beginNewWorkout();
+    workoutDraft.type = "C"; workoutDraft.routineId = r.id; workoutDraft.routineName = r.name;
+    workoutDraft.ex = r.items.map(function (item) { var e = planEx(item.exerciseId); return e ? { id: e.id, name: e.name, unit: e.unit, side: !!e.side, cue: e.cue || "", videoUrl: e.videoUrl || "", sets: Array.from({ length: item.sets }, function () { return { reps: "", load: "0" }; }) } : null; }).filter(Boolean);
+    render(); window.scrollTo(0, 0);
+  }
+  function loadRoutineIntoWorkout() {
+    if (!workoutDraft) return;
+    var r = routineById(document.getElementById("workout-routine-choice").value);
+    if (!r) { toast("Choose a saved routine"); return; }
+    workoutDraft.type = "C"; workoutDraft.routineId = r.id; workoutDraft.routineName = r.name;
+    workoutDraft.ex = r.items.map(function (item) { var e = planEx(item.exerciseId); return e ? { id: e.id, name: e.name, unit: e.unit, side: !!e.side, cue: e.cue || "", videoUrl: e.videoUrl || "", sets: Array.from({ length: item.sets }, function () { return { reps: "", load: "0" }; }) } : null; }).filter(Boolean);
+    render();
+  }
+  function workoutLibraryHtml() {
+    var e = exerciseEditId ? planEx(exerciseEditId) : null;
+    var categoryOptions = WorkoutLibrary.categories.map(function (c) { return '<option value="' + c + '"' + (e && e.category === c ? ' selected' : '') + '>' + esc(c.replace(/_/g, ' ')) + '</option>'; }).join('');
+    var exerciseOptions = allExercises().map(function (e) { return '<option value="' + esc(e.id) + '">' + esc(e.name) + '</option>'; }).join('');
+    var routineRows = (S.routines || []).map(function (r) { return '<div class="item"><div class="main"><b>' + esc(r.name) + '</b><div class="meta">' + r.items.map(function (x) { var e = planEx(x.exerciseId); return e ? esc(e.name) + ' · ' + x.sets + ' × ' + x.lo + '–' + x.hi + '<br><span class="hint">' + esc(customProgressionText(e, x)) + '</span>' : ''; }).join('<br>') + '</div></div><button class="btn small primary" type="button" data-use-routine="' + esc(r.id) + '">Log routine</button><button class="btn small" type="button" data-routine-edit="' + esc(r.id) + '">Edit</button><button class="btn small" type="button" data-routine-del="' + esc(r.id) + '">Remove</button></div>'; }).join('');
+    var routineRowsEdit = routineDraft ? routineDraft.items.map(function (x, i) { var e = planEx(x.exerciseId), alts = e ? routineAlternatives(e) : []; return e ? '<div class="item"><div class="main"><b>' + esc(e.name) + '</b><div class="two"><input type="number" min="1" max="10" data-routine-index="' + i + '" data-routine-field="sets" value="' + x.sets + '" aria-label="sets"><input type="number" min="1" max="1000" data-routine-index="' + i + '" data-routine-field="lo" value="' + x.lo + '" aria-label="minimum reps"><input type="number" min="1" max="1000" data-routine-index="' + i + '" data-routine-field="hi" value="' + x.hi + '" aria-label="maximum reps"></div>' + (alts.length ? '<select data-routine-swap-choice="' + i + '" aria-label="Same-pattern alternative"><option value="">Same-pattern alternative</option>' + alts.map(function (a) { return '<option value="' + esc(a.id) + '">' + esc(a.name) + '</option>'; }).join('') + '</select><button class="btn small" type="button" data-routine-swap="' + i + '">Substitute</button>' : '<div class="hint">No same-pattern alternative in this library yet.</div>') + '</div><button class="btn small" type="button" data-routine-remove="' + i + '">Remove</button></div>' : ''; }).join('') : '';
+    var edit = routineDraft ? '<span class="field"><input id="routine-name" maxlength="60" placeholder="Routine name" value="' + esc(routineDraft.name) + '" aria-label="Routine name"></span><div class="record-tools"><select id="routine-ex-choice"><option value="">Choose exercise</option>' + exerciseOptions + '</select><button class="btn small" type="button" id="routine-ex-add">Add exercise</button></div><div class="list">' + routineRowsEdit + '</div><div class="two"><button class="btn small primary" type="button" id="routine-save">Save routine</button><button class="btn small" type="button" id="routine-cancel">Cancel</button></div>' : '<button class="btn small primary" type="button" id="routine-new">Build a routine</button>';
+    var exerciseEdit = '<div class="two"><input id="lib-name" maxlength="80" placeholder="Exercise name" value="' + esc(e ? e.name : '') + '" aria-label="Exercise name"><select id="lib-category" aria-label="Movement pattern">' + categoryOptions + '</select></div><div class="two"><input id="lib-sets" type="number" min="1" max="10" value="' + (e ? e.sets || 3 : 3) + '" aria-label="Sets"><input id="lib-low" type="number" min="1" max="1000" value="' + (e ? e.lo || 8 : 8) + '" aria-label="Low target"><input id="lib-high" type="number" min="1" max="1000" value="' + (e ? e.hi || 12 : 12) + '" aria-label="High target"></div><div class="two"><select id="lib-unit"><option value="reps"' + (!e || e.unit !== 'sec' ? ' selected' : '') + '>Reps</option><option value="sec"' + (e && e.unit === 'sec' ? ' selected' : '') + '>Seconds</option></select><label><input id="lib-side" type="checkbox"' + (e && e.side ? ' checked' : '') + '> Per side</label></div><input id="lib-cue" maxlength="240" placeholder="Optional short form cue" value="' + esc(e ? e.cue : '') + '" aria-label="Form cue"><input id="lib-video" type="url" maxlength="500" placeholder="Optional HTTPS video link" value="' + esc(e ? e.videoUrl : '') + '" aria-label="Video link"><p class="hint">Links only open when tapped; no video is embedded, preloaded, or autoplayed.</p><div class="two"><button class="btn small primary" type="button" id="lib-save">' + (e ? 'Save exercise' : 'Add exercise') + '</button>' + (e ? '<button class="btn small" type="button" id="lib-cancel">Cancel</button>' : '') + '</div>';
+    var customRows = (S.exerciseLibrary || []).map(function (x) { var alts = routineAlternatives(x); return '<div class="item"><div class="main"><b>' + esc(x.name) + '</b><div class="meta">' + esc(x.category.replace(/_/g, ' ')) + ' · ' + x.sets + ' × ' + x.lo + '–' + x.hi + (x.unit === 'sec' ? ' sec' : '') + '</div><div class="hint">' + esc(alts.length ? 'Same-pattern alternatives: ' + alts.map(function (a) { return a.name; }).join(', ') : 'No same-pattern alternative available.') + '</div>' + (x.videoUrl ? '<a href="' + esc(x.videoUrl) + '" target="_blank" rel="noopener noreferrer">Open optional video</a>' : '') + '</div><button class="btn small" type="button" data-exercise-edit="' + esc(x.id) + '">Edit</button>' + ((S.routines || []).some(function (r) { return r.items.some(function (i) { return i.exerciseId === x.id; }); }) ? '' : '<button class="btn small" type="button" data-exercise-del="' + esc(x.id) + '">Remove</button>') + '</div>'; }).join('');
+    return panel('list', routineEditId ? 'Edit routine' : 'Custom routines', '', edit + (routineRows ? '<div class="list">' + routineRows + '</div>' : '<p class="empty">Saved routines appear here. Your A and B workouts remain unchanged.</p>')) + panel('list', 'Exercise library', '', exerciseEdit + (customRows ? '<div class="list">' + customRows + '</div>' : '<p class="empty">Create a reusable custom exercise.</p>') + '<p class="hint">Alternatives are conservative same-pattern suggestions only. They are not medical advice; stop any movement that causes pain.</p>');
+  }
+
   function viewPlan() {
     var h = '<div class="pad">', counts = [0, 0, 0, 0, 0], rows = "";
     ["A", "B"].forEach(function (t) { PLAN[t].ex.forEach(function (e) {
@@ -1262,6 +1543,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       var items = PLAN[t].ex.map(function (e) { return '<li><b>' + esc(e.name) + '</b> · ' + e.sets + ' × ' + e.lo + '–' + e.hi + (e.unit === "sec" ? " sec" : "") + (e.side ? " each side" : "") + '<span>' + esc(e.cue) + '</span></li>'; }).join("");
       h += '<div class="plan">' + panel("list", PLAN[t].name + " · " + esc(PLAN[t].focus), "", '<ol>' + items + '</ol>') + '</div>';
     });
+    h += workoutLibraryHtml();
     h += panel("trend", "The four stages", "", '<div class="steps"><div><span><b>Build reps.</b> Reach the top of the range on every set.</span></div><div><span><b>Slow tempo.</b> Lower for 3 s and pause 1 s, then reach the top again.</span></div><div><span><b>Add load.</b> Put books or bottles in the backpack and restart at the bottom of the range.</span></div><div><span><b>Harder move.</b> Reach the top with load, then switch to the harder variation.</span></div></div><p class="cue">' + esc(ceilingNote()) + '</p>');
     return h + '</div>';
   }
@@ -1293,7 +1575,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       '<div><div class="label" style="margin-bottom:6px">Calendars that hold your shifts</div>' + cals + '</div>' +
       '<div class="two"><div><div class="label" style="margin-bottom:6px">Add sessions to</div><select id="ha-target" aria-label="Calendar to add sessions to">' + tgt + '</select></div><div><div class="label" style="margin-bottom:6px">Session time</div><span class="field"><input id="ha-time" type="time" value="' + esc(h.time) + '"></span></div></div>' +
       '<label class="check"><input type="checkbox" id="ha-auto"' + (h.autoPush ? " checked" : "") + '>Keep this calendar up to date automatically</label><p class="hint">Adds, moves and removes only events named Workout A (home) or Workout B (home) in that calendar, whenever your shifts or sessions change while the app is open. Your shift calendar is never changed.</p><button class="btn small" type="button" id="ha-push">Update calendar now</button>' +
-      '<section><div class="label">Private health summary sync</div><label class="check"><input type="checkbox" id="ha-summary-enabled"' + (summaryEnabled ? " checked" : "") + '>Allow private workout, sleep and nutrition summary sync</label><p class="hint">Off by default. When enabled, this browser sends your last workout date and type, this week’s workout count and goal, latest sleep date and hours, and today’s calories and protein to this Home Assistant when the app opens, resumes, or the summary changes. Food names are not included unless you separately turn on food-detail sharing below. This goes only to the private health-summary endpoint, not shift-calendar or dashboard sync. Private GitHub check-ins require the Home Assistant integration to be separately enabled in its configuration; only then is the summary sent to your private repository and made available to Toqi. All Home Assistant users may be able to see the current summary. Your token is never backed up. Your device ID and sharing choices are stored separately on this phone and are not included in app backups.</p><label class="check"><input type="checkbox" id="ha-food-enabled"' + (summaryFoodEnabled ? " checked" : "") + '>Separately allow food-detail sharing (off by default)</label><p class="hint">This sends food names and per-entry calories, protein, carbs and fat for the last 7 days, capped at the 24 newest entries. Missing macros are null; a reported zero stays 0. Enable only after Home Assistant’s health-summary receiver has been upgraded for v2: older receivers reject this payload. Turning food sharing off stops real food entries in future snapshots; after this receiver accepts v2, the app keeps sending an empty food log so it never downgrades the saved schema. The next successful sync clears food details from the current Home Assistant and GitHub summary, but older copies may remain in private GitHub history. Your saved meals on this device are not deleted. An in-flight request may still complete.</p><button class="btn small" type="button" id="ha-summary-sync">Sync summary now</button><p class="status' + (summaryErr ? " err" : "") + '" id="ha-summary-status">' + esc(summaryMsg || (summaryEnabled ? "Enabled. A fresh summary sync will run shortly." : "Off. Nothing is sent.")) + '</p></section>' +
+      '<section><div class="label">Private health summary sync</div><label class="check"><input type="checkbox" id="ha-summary-enabled"' + (summaryEnabled ? " checked" : "") + '>Allow private workout, sleep and nutrition summary sync</label><p class="hint">Off by default. When enabled, this browser sends your last workout date and type, this week’s workout count and goal, latest sleep date and hours, and today’s calories and protein to this Home Assistant when the app opens, resumes, or the summary changes. Food names are not included unless you separately turn on food-detail sharing below. This goes only to the private health-summary endpoint, not shift-calendar or dashboard sync. Private GitHub check-ins require the Home Assistant integration to be separately enabled in its configuration; only then is the summary sent to your private repository and made available to Toqi. All Home Assistant users may be able to see the current summary. Your token is never backed up. Your device ID and sharing choices are stored separately on this phone and are not included in app backups.</p><label class="check"><input type="checkbox" id="ha-food-enabled"' + (summaryFoodEnabled ? " checked" : "") + '>Separately allow food-detail sharing (off by default)</label><p class="hint">This sends food names and per-entry calories, protein, carbs and fat for the last 7 days, capped at the 24 newest entries. Missing macros are null; a reported zero stays 0. Enable only after Home Assistant’s health-summary receiver has been upgraded for v2: older receivers reject this payload. Turning food sharing off stops real food entries in future snapshots; after this receiver accepts v2, the app keeps sending an empty food log so it never downgrades the saved schema. The next successful sync clears food details from the current Home Assistant and GitHub summary, but older copies may remain in private GitHub history. Your saved meals on this device are not deleted. An in-flight request may still complete.</p><p class="hint" id="ha-summary-preview" aria-live="polite">' + esc(summaryPreviewText()) + '</p><button class="btn small" type="button" id="ha-summary-sync">Sync summary now</button><p class="status' + (summaryErr ? " err" : "") + '" id="ha-summary-status" role="' + (summaryErr ? "alert" : "status") + '" aria-live="' + (summaryErr ? "assertive" : "polite") + '">' + esc(summaryMsg || (summaryEnabled ? "Enabled. A fresh summary sync will run shortly." : "Off. Nothing is sent.")) + '</p><p class="status" id="ha-summary-last-success" role="status" aria-live="polite">' + esc(summaryLastSuccessText()) + '</p></section>' +
       '<p class="hint">Your token stays on this phone and is left out of backups. Use a token made just for this app.</p>' +
       '<details><summary>One-time Home Assistant setup</summary><div><p class="cue">Browsers only allow this site to talk to Home Assistant if you permit it. Add this to your configuration.yaml, merging it into your existing http: section if you have one, then restart Home Assistant. Your address must be https, such as your Nabu Casa link.</p><pre class="cfg">http:\n  cors_allowed_origins:\n    - https://joeamose-jpg.github.io</pre><p class="cue">Create the token in Home Assistant under your profile, then Security, then Long-lived access tokens.</p></div></details>' +
       '</div></details>';
@@ -1359,48 +1641,102 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       '<p class="hint">Enter 3–40 stone and 0–13.9 lb for a date up to today. One weigh-in is kept per date.</p></div>' +
       (S.weights.length ? '<div class="list">' + S.weights.slice().sort(chronological).reverse().map(function (w) { var key = String(w.id || w.date); return '<div class="item"><div class="main">' + esc(fmtDate(w.date)) + '<div class="meta">' + esc(kgToStLb(w.kg)) + ' · ' + w.kg.toFixed(1) + ' kg</div></div><button class="btn small" type="button" data-weight-edit="' + esc(key) + '">Edit</button><button class="btn small" type="button" data-weight-del="' + esc(key) + '">Remove</button></div>'; }).join('') + '</div>' : '<p class="empty">No weigh-ins yet.</p>');
   }
+  function progressMarkers(date) {
+    var marks = [];
+    if (S.sessions.some(function (x) { return x.date === date; })) marks.push({ code: "W", label: "workout" });
+    if (S.weights.some(function (x) { return x.date === date; })) marks.push({ code: "B", label: "bodyweight" });
+    if (Object.prototype.hasOwnProperty.call(S.sleep || {}, date)) marks.push({ code: "S", label: "sleep" });
+    if (fuelEntriesFor(date).length) marks.push({ code: "F", label: "food" });
+    if ((S.measurements || []).some(function (x) { return x.date === date; })) marks.push({ code: "M", label: "measurements" });
+    return marks;
+  }
+  function progressDayDetailsHtml(date) {
+    var rows = [], workouts = S.sessions.filter(function (x) { return x.date === date; });
+    workouts.forEach(function (x) { rows.push("Workout logged" + (PLAN[x.type] ? " · " + PLAN[x.type].name : "")); });
+    S.weights.filter(function (x) { return x.date === date; }).forEach(function (x) { rows.push("Bodyweight · " + r1(x.kg) + " kg"); });
+    if (Object.prototype.hasOwnProperty.call(S.sleep || {}, date)) rows.push("Sleep · " + r1(S.sleep[date]) + " hours");
+    var foods = fuelEntriesFor(date); if (foods.length) rows.push("Food · " + foods.length + " logged " + (foods.length === 1 ? "entry" : "entries"));
+    (S.measurements || []).filter(function (x) { return x.date === date; }).forEach(function (x) {
+      rows.push("Optional measurements" + (x.waistCm == null ? "" : " · waist " + r1(x.waistCm) + " cm") + (x.hipCm == null ? "" : " · hip " + r1(x.hipCm) + " cm"));
+    });
+    return '<p class="cue">' + esc(fmtDate(date)) + '</p>' + (rows.length ? '<div class="list">' + rows.map(function (x) { return '<div class="item"><div class="main">' + esc(x) + '</div></div>'; }).join("") + '</div>' : '<p class="empty">No saved progress for this date.</p>');
+  }
+  function progressCalendarHtml() {
+    var now = today().split("-");
+    var first = new Date(Number(now[0]), Number(now[1]) - 1 + progressMonthShift, 1);
+    var firstKey = ymd(first).slice(0, 7), days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+    var offset = (first.getDay() + 6) % 7, selected = progressSelectedDate && progressSelectedDate.slice(0, 7) === firstKey ? progressSelectedDate : (progressMonthShift === 0 ? today() : null);
+    var names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], grid = names.map(function (x) { return '<span class="progress-weekday" role="columnheader">' + x + '</span>'; }).join("");
+    for (var blankDay = 0; blankDay < offset; blankDay++) grid += '<span aria-hidden="true"></span>';
+    for (var day = 1; day <= days; day++) {
+      var date = firstKey + "-" + (day < 10 ? "0" : "") + day, marks = progressMarkers(date), labels = marks.map(function (x) { return x.label; }).join(", ");
+      var disabled = date > today(), active = date === selected;
+      grid += '<button class="progress-day" type="button" data-progress-date="' + date + '" aria-pressed="' + active + '" aria-label="' + esc(fmtDate(date) + (labels ? ": " + labels : ": no saved progress")) + '"' + (disabled ? " disabled" : "") + '><span class="pc-num">' + day + '</span><span class="pc-mark" aria-hidden="true">' + marks.map(function (x) { return x.code; }).join("·") + '</span></button>';
+    }
+    var title = first.toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+    var detail = selected ? progressDayDetailsHtml(selected) : '<p class="hint">Choose a past date to see the progress saved for that day.</p>';
+    return '<div class="progress-cal-head"><button type="button" data-progress-month="-1" aria-label="Previous month">‹ Prev</button><b>' + esc(title) + '</b><button type="button" data-progress-month="1" aria-label="Next month"' + (progressMonthShift >= 0 ? " disabled" : "") + '>Next ›</button></div><div class="progress-grid" role="group" aria-label="Progress calendar for ' + esc(title) + '">' + grid + '</div><div class="progress-legend"><span>W workout</span><span>B bodyweight</span><span>S sleep</span><span>F food</span><span>M measurements</span></div>' + detail;
+  }
+  function measurementsHtml() {
+    var rows = (S.measurements || []).slice().sort(chronological).reverse().slice(0, 12);
+    return '<div><div class="two"><span class="field"><input id="measure-date" type="date" max="' + today() + '" value="' + today() + '" aria-label="Measurement date"></span><span class="field"><input id="measure-waist" type="number" min="20" max="300" step="0.1" placeholder="Waist cm (optional)" aria-label="Waist in centimetres"></span><span class="field"><input id="measure-hip" type="number" min="20" max="300" step="0.1" placeholder="Hip cm (optional)" aria-label="Hip in centimetres"></span></div><button class="btn small primary" type="button" id="measure-save">Save measurements</button><p class="hint">Optional, stored only in this app on this device and included in your backup. Enter either or both; blank fields keep existing values for that date; remove the date to clear it. They are not sent to Home Assistant.</p></div>' + (rows.length ? '<div class="list">' + rows.map(function (m) { return '<div class="item"><div class="main">' + esc(fmtDate(m.date)) + '<div class="meta">' + (m.waistCm == null ? '' : 'Waist ' + r1(m.waistCm) + ' cm') + (m.waistCm != null && m.hipCm != null ? ' · ' : '') + (m.hipCm == null ? '' : 'Hip ' + r1(m.hipCm) + ' cm') + '</div></div><button class="btn small" type="button" data-measure-del="' + esc(m.date) + '">Remove…</button></div>'; }).join('') + '</div>' : '<p class="empty">No measurements saved.</p>');
+  }
+  function saveMeasurements() {
+    var date = document.getElementById('measure-date').value, waistText = document.getElementById('measure-waist').value, hipText = document.getElementById('measure-hip').value;
+    var waist = waistText === '' ? null : strictNum(waistText), hip = hipText === '' ? null : strictNum(hipText);
+    if (!validRecordDate(date) || (waistText !== '' && (waist === null || waist < 20 || waist > 300)) || (hipText !== '' && (hip === null || hip < 20 || hip > 300)) || (waist === null && hip === null)) return false;
+    S.measurements = S.measurements || [];
+    var record = { date: date, waistCm: waist, hipCm: hip }, index = S.measurements.findIndex(function (m) { return m.date === date; });
+    if (index < 0) S.measurements.push(record);
+    else { if (waist === null) record.waistCm = S.measurements[index].waistCm == null ? null : S.measurements[index].waistCm; if (hip === null) record.hipCm = S.measurements[index].hipCm == null ? null : S.measurements[index].hipCm; S.measurements[index] = record; }
+    return true;
+  }
+
   function workoutFormHtml() {
     if (!workoutDraft) return '<button class="btn small primary" type="button" id="workout-new">Add workout</button>';
     var d = workoutDraft, exercises = d.ex.map(function (x, xi) {
-      return '<div class="record-ex"><div class="row"><b>' + esc(x.name) + '</b><button class="btn small" type="button" data-wex-del="' + xi + '">Remove exercise</button></div>' +
+      return '<div class="record-ex"><div class="row"><b>' + esc(x.name) + '</b><button class="btn small" type="button" data-wex-del="' + xi + '">Remove exercise</button></div>' + workoutExerciseInfoHtml(x) +
         x.sets.map(function (st, si) { return '<div class="record-set"><span class="field"><input type="number" min="1" max="1000" step="1" data-wex="' + xi + '" data-wset="' + si + '" data-wfield="reps" value="' + esc(st.reps) + '" aria-label="' + esc(x.name) + ' set ' + (si + 1) + ' reps"><i>' + (x.unit === 'sec' ? 'SEC' : 'REPS') + '</i></span><span class="field"><input type="number" min="0" max="500" step="0.1" data-wex="' + xi + '" data-wset="' + si + '" data-wfield="load" value="' + esc(st.load) + '" aria-label="' + esc(x.name) + ' set ' + (si + 1) + ' kg"><i>KG</i></span><button class="btn small" type="button" data-wset-del="' + xi + '" data-wset-index="' + si + '">×</button></div>'; }).join('') +
         '<button class="btn small" type="button" data-wset-add="' + xi + '">Add set</button></div>';
     }).join('');
     var options = ['<option value="">Choose exercise</option>'];
-    ['A','B'].forEach(function (t) { PLAN[t].ex.forEach(function (e) { options.push('<option value="' + esc(e.id) + '">' + esc(e.name) + '</option>'); }); });
-    return '<div class="two"><span class="field"><input id="workout-date" type="date" max="' + today() + '" value="' + esc(d.date) + '" aria-label="Workout date"></span><select id="workout-type" aria-label="Workout type"><option value="A"' + (d.type === 'A' ? ' selected' : '') + '>Workout A</option><option value="B"' + (d.type === 'B' ? ' selected' : '') + '>Workout B</option></select>' +
+    allExercises().forEach(function (e) { options.push('<option value="' + esc(e.id) + '">' + esc(e.name) + '</option>'); });
+    var routines = ['<option value="">Load saved routine</option>'].concat((S.routines || []).map(function (r) { return '<option value="' + esc(r.id) + '">' + esc(r.name) + '</option>'; }));
+    return '<div class="two"><span class="field"><input id="workout-date" type="date" max="' + today() + '" value="' + esc(d.date) + '" aria-label="Workout date"></span><select id="workout-type" aria-label="Workout type"><option value="A"' + (d.type === 'A' ? ' selected' : '') + '>Workout A</option><option value="B"' + (d.type === 'B' ? ' selected' : '') + '>Workout B</option><option value="C"' + (d.type === 'C' ? ' selected' : '') + '>Custom workout</option></select>' +
       '<select id="workout-energy" aria-label="Energy"><option value="">Energy not recorded</option>' + [1,2,3,4,5].map(function (v) { return '<option value="' + v + '"' + (String(d.energy) === String(v) ? ' selected' : '') + '>' + v + ' / 5</option>'; }).join('') + '</select>' +
       '<select id="workout-mot" aria-label="Motivation"><option value="">Motivation not recorded</option>' + [1,2,3,4,5].map(function (v) { return '<option value="' + v + '"' + (String(d.mot) === String(v) ? ' selected' : '') + '>' + v + ' / 5</option>'; }).join('') + '</select></div>' +
+      '<div class="record-tools"><select id="workout-routine-choice" aria-label="Saved routine">' + routines.join('') + '</select><button class="btn small" type="button" id="workout-load-routine">Load routine</button></div>' +
       '<div class="record-tools"><select id="workout-ex-choice" aria-label="Exercise">' + options.join('') + '</select><button class="btn small" type="button" id="workout-ex-add">Add exercise</button></div>' +
       '<div id="workout-exercises">' + (exercises || '<p class="empty">Add at least one exercise and set.</p>') + '</div>' +
       '<div class="record-tools"><button class="btn small primary" type="button" id="workout-save">' + (workoutEditId ? 'Update workout' : 'Save workout') + '</button><button class="btn small" type="button" id="workout-cancel">Cancel</button></div><p class="hint">Reps/seconds: 1–1000. Load: 0–500 kg. Leave ratings blank if unknown. Editing preserves this workout ID; saving a new date reorders history.</p>';
   }
   function beginWorkoutEdit(id) {
     var s = S.sessions.filter(function (x) { return String(x.id) === String(id); })[0]; if (!s) return;
-    workoutEditId = String(s.id); workoutDraft = { date: s.date, type: s.type, energy: s.energy == null ? '' : s.energy, mot: s.mot == null ? '' : s.mot,
-      ex: (s.ex || []).map(function (x) { return { id: x.id, name: x.name, unit: x.unit, sets: (x.sets || []).map(function (st) { return { reps: st.reps, load: st.load == null ? 0 : st.load }; }) }; }) };
+    workoutEditId = String(s.id); workoutDraft = { date: s.date, type: s.type, routineId: s.routineId || '', routineName: s.routineName || '', energy: s.energy == null ? '' : s.energy, mot: s.mot == null ? '' : s.mot,
+      ex: (s.ex || []).map(function (x) { var details = planEx(x.id) || x; return { id: x.id, name: x.name, unit: x.unit, side: !!details.side, cue: details.cue || "", videoUrl: details.videoUrl || "", sets: (x.sets || []).map(function (st) { return { reps: st.reps, load: st.load == null ? 0 : st.load }; }) }; }) };
     render();
   }
   function beginNewWorkout() { workoutEditId = null; workoutDraft = { date: today(), type: nextType(), energy: '', mot: '', ex: [] }; render(); }
   function validRating(v) { return v === '' || (Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 5); }
   function saveHistoricalWorkout() {
     var d = workoutDraft; if (!d || !validRecordDate(d.date)) { toast('Choose a real date up to today'); return; }
-    if ((d.type !== 'A' && d.type !== 'B') || !validRating(d.energy) || !validRating(d.mot)) { toast('Check workout type and ratings'); return; }
+    if ((d.type !== 'A' && d.type !== 'B' && d.type !== 'C') || !validRating(d.energy) || !validRating(d.mot)) { toast('Check workout type and ratings'); return; }
     if (!d.ex.length) { toast('Add at least one exercise'); return; }
     var exs = [];
     for (var i = 0; i < d.ex.length; i++) {
-      var e = d.ex[i], pe = planEx(e.id); if (!pe || !e.sets.length) { toast('Each exercise needs a set'); return; }
+      var e = d.ex[i], pe = planEx(e.id) || e; if (!pe || (e.unit !== "reps" && e.unit !== "sec") || !e.sets.length) { toast('Each exercise needs a set'); return; }
       var sets = [];
       for (var j = 0; j < e.sets.length; j++) {
         var reps = strictNum(e.sets[j].reps), load = e.sets[j].load === '' ? 0 : strictNum(e.sets[j].load);
         if (reps === null || reps < 1 || reps > 1000 || Math.floor(reps) !== reps || load === null || load < 0 || load > 500 || Math.round(load * 10) / 10 !== load) { toast('Check reps/seconds and load'); return; }
         sets.push({ reps: reps, load: load });
       }
-      exs.push({ id: pe.id, name: pe.name, unit: pe.unit, sets: sets });
+      exs.push({ id: e.id, name: e.name, unit: e.unit, sets: sets });
     }
     var idx = workoutEditId ? S.sessions.findIndex(function (x) { return String(x.id) === workoutEditId; }) : -1;
     if (workoutEditId && idx < 0) { toast('Workout no longer exists'); return; }
     var record = { id: workoutEditId || newRecordId('s', S.sessions), date: d.date, type: d.type, energy: d.energy === '' ? null : Number(d.energy), mot: d.mot === '' ? null : Number(d.mot), ex: exs };
+    if (d.routineId) { record.routineId = d.routineId; record.routineName = d.routineName || (routineById(d.routineId) ? routineById(d.routineId).name : ""); }
     if (idx >= 0) S.sessions[idx] = record; else S.sessions.push(record);
     sortHistory(); workoutEditId = null; workoutDraft = null; save(); checkBadges(); scheduleReconcile(); toast('Workout saved'); render();
   }
@@ -1417,6 +1753,10 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (originalDate && originalDate !== date) delete S.sleep[originalDate]; S.sleep[date] = h; return null;
   }
   function deleteSleepRecord(date) { delete S.sleep[date]; }
+  function removeMeasurements(date) {
+    if (!window.confirm("Remove waist/hip measurements for " + fmtDate(date) + "? This cannot be undone except from a backup.")) return false;
+    S.measurements = (S.measurements || []).filter(function (m) { return m.date !== date; }); save(); return true;
+  }
   function upsertWeightRecord(date, stText, lbText, editId) {
     var v = validWeightDateAndValue(date, stText, lbText); if (v.error) return { error: v.error };
     var wi = editId ? S.weights.findIndex(function (w) { return String(w.id || w.date) === String(editId); }) : -1;
@@ -1431,6 +1771,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   function viewLog() {
     var h = '<div class="pad">';
     h += panel("clock", "Monthly summary", "", monthHtml());
+    h += panel("cal", "Progress calendar", "", progressCalendarHtml());
     var badges = badgeDefs().map(function (b) {
       var on = b.cur >= b.max;
       return '<div class="badge' + (on ? " on" : "") + '"><b>' + esc(b.name) + '</b><span>' + esc(b.desc) + '</span><em>' + (on ? "Earned " + esc(fmtDate(S.badges[b.id] || today())) : Math.min(b.cur, b.max) + " / " + b.max) + '</em></div>';
@@ -1439,6 +1780,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     h += panel("moon", "Sleep", "", sleepChart());
     h += panel("moon", "Sleep history", "", sleepRecordsHtml());
     h += panel("trend", "Bodyweight", "", chartHtml() + weightRecordsHtml());
+    h += panel("trend", "Optional body measurements", "", measurementsHtml());
     h += panel("bolt", "Personal bests", "", pbHtml());
     var en = S.sessions.slice().sort(chronological).filter(function (s) { return s.energy || s.mot; }).slice(-8);
     if (en.length) {
@@ -1448,11 +1790,11 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     }
     var recent = S.sessions.slice().sort(chronological).reverse();
     h += panel("clock", "Workout history", "", workoutFormHtml() + (recent.length ? '<div class="list">' + recent.map(function (s) {
-      var typeName = PLAN[s.type] ? PLAN[s.type].name : 'Workout ' + esc(s.type);
+      var typeName = PLAN[s.type] ? PLAN[s.type].name : (s.routineName || ('Workout ' + esc(s.type)));
       var sum = (s.ex || []).map(function (e) { return esc(e.name || e.id || 'Exercise') + ' ' + (e.sets || []).map(function (x) { return x.reps; }).join('/'); }).join(' · ');
       return '<div class="item"><div class="main"><div><b>' + esc(typeName) + '</b> · ' + esc(fmtDate(s.date)) + '</div><div class="meta">' + sum + '</div></div><button class="btn small" type="button" data-wedit="' + esc(s.id) + '">Edit</button><button class="btn small" type="button" data-wdel="' + esc(s.id) + '">Remove</button></div>'; }).join('') + '</div>'
       : '<p class="empty">No workouts yet.</p>'));
-    h += panel("list", "Backup", "", '<p class="cue">Your log is stored on this device only. Export a copy now and then, and import it to restore or move to another phone. Your Home Assistant token is never included. Before a confirmed restore, a token-free recovery copy is saved on this device; use Export recovery copy to download it afterward.</p><div class="seg"><button type="button" id="bk-export">Export</button><button type="button" id="bk-import">Import</button></div><button class="btn small" type="button" id="bk-export-recovery">Export recovery copy</button><input type="file" id="bk-file" accept="application/json,.json" hidden>');
+    h += panel("list", "Backup", "", '<p class="cue">Your log is stored on this device only. Export a copy now and then, and import it to restore or move to another phone. Your Home Assistant token is never included. Before a confirmed restore, a token-free recovery copy is saved on this device; use Export recovery copy to download it afterward.</p><label class="check"><input type="checkbox" id="backup-reminder"' + (backupReminderEnabled() ? " checked" : "") + '>Show an occasional in-app backup reminder (optional; off by default)</label><div class="seg"><button type="button" id="bk-export">Export</button><button type="button" id="bk-import">Import</button></div><button class="btn small" type="button" id="bk-export-recovery">Export recovery copy</button><input type="file" id="bk-file" accept="application/json,.json" hidden>');
     if (pendingBackupImport) h += backupPreviewHtml();
     return h + '</div>';
   }
@@ -1536,8 +1878,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var box = document.getElementById('packaged-search-query');
     packagedLookup.query = String(box && box.value || '').trim().slice(0, 80);
     if (packagedLookup.query.length < 2) { packagedLookup.status = 'Enter at least two characters to search.'; updatePackagedLookupDom(); return; }
-    var query = FuelFood.searchAliciousQuery(packagedLookup.query);
-    if (!query) { packagedLookup.status = 'Enter at least two letters or numbers to search.'; updatePackagedLookupDom(); return; }
+    var barcodeCode = /^\d{8,14}$/.test(packagedLookup.query) ? packagedLookup.query : null;
+    var query = barcodeCode ? null : FuelFood.searchAliciousQuery(packagedLookup.query);
+    if (!barcodeCode && !query) { packagedLookup.status = 'Enter at least two letters or numbers, or an 8–14 digit barcode.'; updatePackagedLookupDom(); return; }
     var now = Date.now(), cooldownMs = 7000, remainingMs = Math.max(packagedSearchLastAt + cooldownMs, packagedRetryAfterAt) - now;
     if (packagedSearchLastAt && remainingMs > 0) {
       packagedLookup.status = packagedLookup.busy ? 'A search is already running. Please wait before starting another search.' : 'Please wait ' + Math.ceil(remainingMs / 1000) + ' seconds before searching again.';
@@ -1554,7 +1897,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     packagedLookup.busy = true; packagedLookup.status = 'Searching Open Food Facts…'; updatePackagedLookupDom();
     var controller = typeof AbortController === 'function' ? new AbortController() : null;
     packagedSearchController = controller;
-    var requestOptions = {
+    var requestOptions = barcodeCode ? {
+      method: 'GET', headers: { 'Accept': 'application/json' }
+    } : {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
       body: JSON.stringify({
@@ -1562,13 +1907,14 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         fields: ['code', 'product_name', 'product_name_en', 'brands']
       })
     };
+    var searchUrl = barcodeCode ? 'https://world.openfoodfacts.org/api/v2/product/' + barcodeCode + '.json?fields=code,product_name,product_name_en,brands' : 'https://search.openfoodfacts.org/search';
     if (controller) {
       requestOptions.signal = controller.signal;
       packagedSearchTimeout = setTimeout(function () {
         if (searchId === packagedSearchId && packagedSearchController === controller) controller.abort();
       }, 8000);
     }
-    fetch('https://search.openfoodfacts.org/search', requestOptions)
+    fetch(searchUrl, requestOptions)
       .then(function (response) {
         if (response.status === 429) {
           var retryWait = openFoodFactsRetryWaitSeconds(response);
@@ -1580,9 +1926,13 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       })
       .then(function (data) {
         if (searchId !== packagedSearchId || tab !== 'fuel') return;
+        if (barcodeCode) {
+          if (!data || data.status !== 1 || !data.product || typeof data.product !== 'object') { packagedLookup.items = []; packagedLookup.status = 'No product record was found for that barcode. Check the digits or search by name.'; return; }
+          data = { hits: [data.product] };
+        }
         if (!data || !Array.isArray(data.hits)) throw new Error('Open Food Facts returned an unexpected search response. Please try again later.');
         packagedLookup.items = FuelFood.searchAliciousProducts(data);
-        packagedLookup.status = packagedLookup.items.length ? 'Review the matching product and portion. Nothing is logged until you press Add food.' : 'No matching products found. Try a shorter product name or add the brand.';
+        packagedLookup.status = packagedLookup.items.length ? (barcodeCode ? 'Barcode match found. Review the product and portion; nothing is logged until you press Add food.' : 'Review the matching product and portion. Nothing is logged until you press Add food.') : 'No matching products found. Try a shorter product name or add the brand.';
       })
       .catch(function (error) {
         if (searchId !== packagedSearchId || tab !== 'fuel') return;
@@ -1597,8 +1947,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       });
   }
   function packagedLookupHtml() {
-    return '<div class="inline"><span class="field"><input id="packaged-search-query" type="search" maxlength="80" value="' + esc(packagedLookup.query) + '" placeholder="e.g. Heinz baked beans" aria-label="Search packaged foods by name or brand"></span><button class="btn small primary" type="button" id="packaged-search">Search products</button></div><p class="status" id="packaged-search-status" role="status" aria-live="polite"' + (packagedLookup.status ? '' : ' hidden') + '>' + esc(packagedLookup.status) + '</p><div id="packaged-search-results">' + packagedResultsHtml() + '</div>' +
-      '<p class="hint">When you press Search products, the search text is sent directly to Open Food Facts; Home Assistant is not needed for packaged-food search. The query is not saved in this app or sent to Home Assistant; Open Food Facts receives it along with ordinary request metadata under its own terms. Only when you choose Load label details does the selected product code request its detailed nutrition record; this request is made for one product at a time. This page waits at least 7 seconds between Open Food Facts requests (search or one-product details) in this tab to help respect service limits; requests from other tabs or devices may also count. Results are community contributed and can be incomplete or wrong: check the pack. Values use an explicit per-100 g or per-100 ml basis, or a clearly sized mass/volume serving that can be normalized; ambiguous bases are not used, and missing nutrients stay blank, not zero. A reported macro above 100 g per 100 g/ml or energy above 900 kcal per 100 g/ml is blocked with an explanation. A large gap below the rough macro-energy check (2 kcal/g protein and carbohydrate, 5 kcal/g fat) is also blocked pending verification; it is only a rough flag, since fibre and polyols can use different energy factors. Check the pack and enter verified values in the manual food fields if the listing is incomplete or unusual. Nothing is logged until you review a portion and press Add food. Attribution: (c) <a href="https://world.openfoodfacts.org/terms-of-use" target="_blank" rel="noopener">Open Food Facts contributors</a>. Database under the <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">Open Database License (ODbL)</a>; product rows link to their record. Search technology: <a href="https://search.openfoodfacts.org/" target="_blank" rel="noopener">Search-a-licious API</a>.</p>';
+    return '<div class="inline"><span class="field"><input id="packaged-search-query" type="search" maxlength="80" value="' + esc(packagedLookup.query) + '" placeholder="product name or barcode digits" aria-label="Search packaged foods by name, brand, or barcode"></span><button class="btn small primary" type="button" id="packaged-search">Search products</button></div><p class="status" id="packaged-search-status" role="status" aria-live="polite"' + (packagedLookup.status ? '' : ' hidden') + '>' + esc(packagedLookup.status) + '</p><div id="packaged-search-results">' + packagedResultsHtml() + '</div>' +
+      '<p class="hint">When you press Search products, the search text is sent directly to Open Food Facts; an 8–14 digit barcode triggers a direct lookup. Camera scanning is not used. Home Assistant is not needed for packaged-food search. The query is not saved in this app or sent to Home Assistant; Open Food Facts receives it along with ordinary request metadata under its own terms. Only when you choose Load label details does the selected product code request its detailed nutrition record; this request is made for one product at a time. This page waits at least 7 seconds between Open Food Facts requests (search or one-product details) in this tab to help respect service limits; requests from other tabs or devices may also count. Results are community contributed and can be incomplete or wrong: check the pack. Values use an explicit per-100 g or per-100 ml basis, or a clearly sized mass/volume serving that can be normalized; ambiguous bases are not used, and missing nutrients stay blank, not zero. A reported macro above 100 g per 100 g/ml or energy above 900 kcal per 100 g/ml is blocked with an explanation. A large gap below the rough macro-energy check (2 kcal/g protein and carbohydrate, 5 kcal/g fat) is also blocked pending verification; it is only a rough flag, since fibre and polyols can use different energy factors. Check the pack and enter verified values in the manual food fields if the listing is incomplete or unusual. Nothing is logged until you review a portion and press Add food. Attribution: (c) <a href="https://world.openfoodfacts.org/terms-of-use" target="_blank" rel="noopener">Open Food Facts contributors</a>. Database under the <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">Open Database License (ODbL)</a>; product rows link to their record. Search technology: <a href="https://search.openfoodfacts.org/" target="_blank" rel="noopener">Search-a-licious API</a>.</p>';
   }
   function loadPackagedDetails(index, product) {
     if (packagedDetailController) { packagedLookup.status = 'One product detail request is already running.'; updatePackagedLookupDom(); return; }
@@ -1682,7 +2032,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
   function viewFuel() {
     if (!validFuelDate(fuelDate, true)) fuelDate = today();
-    var d = fuelDate, ent = fuelEntriesFor(d), t = fuelTotals(ent), kT = tKcal(), pT = tProt(), pk = Math.min(100, r0(t.k / kT * 100)), pp = Math.min(100, r0(t.p / pT * 100)), b = S.build;
+    var d = fuelDate, ent = fuelEntriesFor(d), t = fuelTotals(ent), unknownK = ent.some(function (e) { return e.unknown && e.unknown.indexOf("k") >= 0; }), unknownP = ent.some(function (e) { return e.unknown && e.unknown.indexOf("p") >= 0; }), unknownC = ent.some(function (e) { return e.unknown && e.unknown.indexOf("c") >= 0; }), unknownF = ent.some(function (e) { return e.unknown && e.unknown.indexOf("f") >= 0; }), nutritionIncomplete = ent.some(function (e) { return e.unknown && e.unknown.length; }), kT = tKcal(), pT = tProt(), pk = unknownK ? 0 : Math.min(100, r0(t.k / kT * 100)), pp = unknownP ? 0 : Math.min(100, r0(t.p / pT * 100)), b = S.build;
     var legacy = fuelNeedsReconcile(d) ? S.dayLog[d] : null;
     var h = '<div class="pad">';
     var decision = legacy ? '<div class="panel"><div class="body"><p class="cue"><b>Saved daily summary needs a decision.</b> ' + (ent.length ? 'Itemized entries also exist for this date.' : 'No itemized food entries are available for this date.') + ' The saved summary is preserved until you choose; totals are never silently added together.</p><p class="mac">Saved total: ' + r0(Number(legacy.k) || 0) + ' kcal · P ' + r0(Number(legacy.p) || 0) + ' g</p><div class="seg"><button type="button" data-fuel-reconcile="keep" aria-pressed="false">Keep separately</button><button type="button" data-fuel-reconcile="replace" aria-pressed="false">Replace with itemized total</button></div><p class="hint">Keep separately leaves the historical summary untouched. Replace writes the itemized sum to the daily summary after each edit.</p></div></div>' : '';
@@ -1691,15 +2041,18 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var form = '<div class="two"><span class="field"><input id="fuel-name" type="text" maxlength="80" placeholder="Food or meal" value="' + esc(fd.name || "") + '" aria-label="Food or meal name"></span><span class="field"><input id="fuel-k" inputmode="decimal" placeholder="Calories" value="' + esc(fd.k == null ? "" : fd.k) + '" aria-label="Calories"></span><span class="field"><input id="fuel-p" inputmode="decimal" placeholder="Protein g" value="' + esc(fd.p == null ? "" : fd.p) + '" aria-label="Protein grams"></span><span class="field"><input id="fuel-c" inputmode="decimal" placeholder="Carbs g" value="' + esc(fd.c == null ? "" : fd.c) + '" aria-label="Carbohydrate grams"></span><span class="field"><input id="fuel-f" inputmode="decimal" placeholder="Fat g" value="' + esc(fd.f == null ? "" : fd.f) + '" aria-label="Fat grams"></span><button class="btn small primary" type="button" id="fuel-add">Add food</button></div>' +
       stagedFuelHint(fd);
     var itemRows = ent.length ? '<div class="list">' + ent.map(function (it) {
-      if (fuelEditId === it.id) return '<div class="item" style="display:block"><b>' + esc(it.n) + '</b><div class="two"><input data-fuel-edit="name" value="' + esc(it.n) + '" maxlength="80" aria-label="Edit food name"><input data-fuel-edit="k" inputmode="decimal" value="' + esc(it.k) + '" aria-label="Edit calories"><input data-fuel-edit="p" inputmode="decimal" value="' + esc(it.p) + '" aria-label="Edit protein grams"><input data-fuel-edit="c" inputmode="decimal" value="' + esc(it.c) + '" aria-label="Edit carbohydrate grams"><input data-fuel-edit="f" inputmode="decimal" value="' + esc(it.f) + '" aria-label="Edit fat grams"></div><button class="btn small" type="button" data-fuel-save="' + esc(it.id) + '">Save edit</button> <button class="btn small" type="button" data-fuel-cancel="1">Cancel</button></div>';
-      return '<div class="item"><div class="main"><div>' + esc(it.n) + '</div><div class="meta">' + macText(it) + '</div></div><button class="btn small" type="button" data-fuel-edit="' + esc(it.id) + '">Edit</button><button class="btn small" type="button" data-rm="' + esc(it.id) + '" aria-label="Remove ' + esc(it.n) + '">×</button></div>';
+      if (fuelEditId === it.id) return '<div class="item" style="display:block"><b>' + esc(it.n) + '</b><div class="two"><input data-fuel-edit="name" value="' + esc(it.n) + '" maxlength="80" aria-label="Edit food name"><input data-fuel-edit="k" inputmode="decimal" value="' + esc(fuelEditValue(it, "k")) + '" aria-label="Edit calories"><input data-fuel-edit="p" inputmode="decimal" value="' + esc(fuelEditValue(it, "p")) + '" aria-label="Edit protein grams"><input data-fuel-edit="c" inputmode="decimal" value="' + esc(fuelEditValue(it, "c")) + '" aria-label="Edit carbohydrate grams"><input data-fuel-edit="f" inputmode="decimal" value="' + esc(fuelEditValue(it, "f")) + '" aria-label="Edit fat grams"></div><p class="hint">Unknown nutrients are blank. Leave them blank to keep them unknown, or enter verified values.</p><button class="btn small" type="button" data-fuel-save="' + esc(it.id) + '">Save edit</button> <button class="btn small" type="button" data-fuel-cancel="1">Cancel</button></div>';
+      return '<div class="item"><div class="main"><div>' + esc(it.n) + '</div><div class="meta">' + macText(it) + '</div><div class="meta">Source: ' + esc(it.source || 'Not recorded (older entry)') + '</div></div><button class="btn small" type="button" data-fuel-edit="' + esc(it.id) + '">Edit</button><button class="btn small" type="button" data-rm="' + esc(it.id) + '" aria-label="Remove ' + esc(it.n) + '">×</button></div>';
     }).join("") + '</div>' : '<p class="empty">No itemized foods for this date yet.</p>';
-    h += panel("cup", "Fuel · " + esc(fmtDate(d)), '<span class="pill ' + (t.p >= pT ? "ok dot" : "") + '">' + r0(t.k) + ' / ' + kT + ' kcal</span>',
+    h += panel("cup", "Fuel · " + esc(fmtDate(d)), '<span class="pill ' + (!unknownP && t.p >= pT ? "ok dot" : "") + '">' + (unknownK ? 'Calories incomplete' : r0(t.k) + ' / ' + kT + ' kcal') + '</span>',
       '<label class="label" for="fuel-date">Date (today or earlier)</label><input id="fuel-date" type="date" max="' + today() + '" value="' + esc(d) + '">' + decision + reconcileNote +
-      '<div><div class="row" style="justify-content:space-between"><span class="label">Itemized calories</span><span class="mac">' + r0(t.k) + ' of ' + kT + '</span></div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + kT + '" aria-valuenow="' + r0(t.k) + '"><span style="width:' + pk + '%"></span></div></div>' +
-      '<div><div class="row" style="justify-content:space-between"><span class="label">Itemized protein</span><span class="mac">' + r0(t.p) + ' of ' + pT + ' g</span></div><div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + pT + '" aria-valuenow="' + r0(t.p) + '"><span style="width:' + pp + '%"></span></div></div>' +
-      '<p class="mac">Carbs ' + r0(t.c) + ' g · Fat ' + r0(t.f) + ' g</p>' + itemRows + '<div class="label">Add food to ' + esc(fmtDate(d)) + '</div>' + form +
-      '<p class="hint">Itemized entries are date-specific. Navigation does not reset or rewrite saved entries.</p><p class="hint">Targets are estimates from your weight and a job on your feet. Adjust them under Targets.</p>');
+      '<div><div class="row" style="justify-content:space-between"><span class="label">Itemized calories</span><span class="mac">' + (unknownK ? 'Incomplete · values not recorded' : r0(t.k) + ' of ' + kT) + '</span></div>' + (unknownK ? '<p class="hint">Target progress unavailable until calories are recorded for every item.</p>' : '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + kT + '" aria-valuenow="' + r0(t.k) + '"><span style="width:' + pk + '%"></span></div>') + '</div>' +
+      '<div><div class="row" style="justify-content:space-between"><span class="label">Itemized protein</span><span class="mac">' + (unknownP ? 'Incomplete · values not recorded' : r0(t.p) + ' of ' + pT + ' g') + '</span></div>' + (unknownP ? '<p class="hint">Target progress unavailable until protein is recorded for every item.</p>' : '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + pT + '" aria-valuenow="' + r0(t.p) + '"><span style="width:' + pp + '%"></span></div>') + '</div>' +
+      '<p class="mac">Carbs ' + (unknownC ? 'incomplete · values not recorded' : r0(t.c) + ' g') + ' · Fat ' + (unknownF ? 'incomplete · values not recorded' : r0(t.f) + ' g') + '</p>' + (nutritionIncomplete ? '<p class="hint">One or more recorded food nutrients are unknown. These totals are withheld wherever incomplete.</p>' : '') + itemRows + '<div class="label">Add food to ' + esc(fmtDate(d)) + '</div><p class="hint">Unknown nutrients may be left blank; they stay marked unknown, not zero.</p>' + form +
+      '<div class="record-tools"><button class="btn small" type="button" id="fuel-copy-yesterday">Copy yesterday’s foods</button></div><p class="hint">Copies yesterday’s itemized entries without replacing this date. Repeated taps skip entries already copied from that date. Review copied values and any unknown nutrients.</p>' +
+      '<p class="hint">Itemized entries are date-specific. Navigation does not reset or rewrite saved entries.</p><p class="hint">Targets are editable starting estimates. Missing days are not treated as zero.</p>');
+    h += panel("trend", "Weekly nutrition trend", "", fuelWeeklyTrendHtml());
+    h += panel("heart", "Vegetarian meal ideas", "", vegetarianIdeasHtml());
     h += panel("bolt", "Quick portions", "", quickFoodsHtml());
     h += panel("search", "Packaged food lookup", "", packagedLookupHtml());
     h += panel("search", "UK ingredient database · CoFID 2021", "", cofidLookupHtml());
@@ -1729,7 +2082,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       allIng().map(function (g) { var custom = g.id.charAt(0) === "c" && /^c\d/.test(g.id); return '<div class="item"><div class="main">' + esc(g.name) + '<div class="meta">' + g.k + ' kcal · P ' + g.p + ' · C ' + g.c + ' · F ' + g.f + '</div></div>' + (custom ? '<button class="btn small" type="button" data-idel="' + g.id + '">Remove</button>' : '') + '</div>'; }).join("") + '</div>' +
       '<div class="label">Add your own (per 100 g)</div><span class="field"><input id="i-name" type="text" placeholder="Name" aria-label="Ingredient name"></span>' +
       '<div class="two">' + field("i-k", "kcal", "KCAL") + field("i-p", "Protein", "P") + field("i-c", "Carbs", "C") + field("i-f", "Fat", "F") + '</div><button class="btn small" type="button" id="i-add">Add ingredient</button></div></details>';
-    h += '<details><summary>Targets</summary><div><div class="two"><div><div class="label" style="margin-bottom:6px">Calories</div>' + field("t-kcal", String(tKcal()), "KCAL", 'inputmode="numeric"') + '</div><div><div class="label" style="margin-bottom:6px">Protein</div>' + field("t-prot", String(tProt()), "G", 'inputmode="numeric"') + '</div></div><p class="hint">Estimates: about 35 kcal per kg for a job on your feet plus 300 kcal for muscle gain, and 1.8 g of protein per kg. Type your own numbers to override, or clear a box to go back to the estimate.</p></div></details>';
+    h += '<details><summary>Targets</summary><div><div class="two"><div><div class="label" style="margin-bottom:6px">Calories</div>' + field("t-kcal", String(tKcal()), "KCAL", 'inputmode="numeric"') + '</div><div><div class="label" style="margin-bottom:6px">Protein</div>' + field("t-prot", String(tProt()), "G", 'inputmode="numeric"') + '</div></div><p class="hint">Starting estimate from ' + esc(targetBasis()) + ': roughly 30–35 kcal/kg for maintenance plus about 200–300 kcal for gradual gain (estimated range ' + estimatedKcalRange().low + '–' + estimatedKcalRange().high + ' kcal/day). Protein defaults to 1.8 g/kg within a general 1.6–2.0 g/kg range. This does not account for height, age, measured activity or health conditions; adjust against several weeks of trends and seek qualified advice for individual needs. Clear a field to return to its estimate.</p></div></details>';
     return h + '</div>';
   }
 
@@ -1741,7 +2094,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     document.getElementById("today-label").textContent = fmtDate(today());
     var tg = document.getElementById("t-kcal"); if (tg) { tg.value = S.settings.kcal || ""; document.getElementById("t-prot").value = S.settings.protein || ""; }
   }
-  function toast(msg) { var t = document.getElementById("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2200); }
+  function toast(msg) { if (saveFailed && /saved|logged|added|removed|updated/i.test(msg)) msg = "Not saved on this device · export a backup"; var t = document.getElementById("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2200); }
   function startRest(sec) { restEnd = Date.now() + sec * 1000; document.getElementById("rest").hidden = false; clearInterval(restTimer); restTimer = setInterval(tickRest, 250); tickRest(); }
   function tickRest() {
     var left = Math.max(0, Math.ceil((restEnd - Date.now()) / 1000));
@@ -1759,6 +2112,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     delete S.drafts[type]; viewType = nextType(); save(); toast("Session logged"); checkBadges(); scheduleReconcile(); window.scrollTo(0, 0); render();
   }
   var BACKUP_RECOVERY_KEY = "hermes-glute-log-recovery-v1";
+  var BACKUP_REMINDER_KEY = "hermes-glute-backup-reminder-enabled-v1", BACKUP_EXPORTED_KEY = "hermes-glute-backup-exported-v1", BACKUP_REMINDER_SHOWN_KEY = "hermes-glute-backup-reminder-shown-v1";
   var BACKUP_MAX_BYTES = 10 * 1024 * 1024;
   function isRecord(x) { return !!x && typeof x === "object" && !Array.isArray(x); }
   function validBackupId(s) { return typeof s === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(s); }
@@ -1773,7 +2127,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   function validateBackupState(data) {
     if (!isRecord(data) || !Array.isArray(data.sessions) || data.sessions.length > 10000) throw new Error("This file is not a supported Glute Log backup.");
     data.sessions.forEach(function (s) {
-      if (!isRecord(s) || !validBackupId(s.id) || !validBackupDate(s.date) || (s.type !== "A" && s.type !== "B") || !Array.isArray(s.ex)) throw new Error("A workout record in this backup is invalid.");
+      if (!isRecord(s) || !validBackupId(s.id) || !validBackupDate(s.date) || (s.type !== "A" && s.type !== "B" && s.type !== "C") || !Array.isArray(s.ex)) throw new Error("A workout record in this backup is invalid.");
+      if (s.routineId !== undefined && !validBackupId(s.routineId)) throw new Error("A workout routine reference in this backup is invalid.");
+      if (s.routineName !== undefined && (typeof s.routineName !== "string" || s.routineName.length > 60)) throw new Error("A workout routine name in this backup is invalid.");
       if (s.energy !== undefined && s.energy !== null) backupNumber(s.energy, 1, 5, "workout energy");
       if (s.mot !== undefined && s.mot !== null) backupNumber(s.mot, 1, 5, "workout motivation");
       s.ex.forEach(function (e) {
@@ -1785,8 +2141,29 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       });
     });
     var arr = function (key) { if (data[key] !== undefined && (!Array.isArray(data[key]) || data[key].length > 10000)) throw new Error("Invalid " + key + " in backup."); };
-    arr("weights"); arr("meals"); arr("customIng");
+    arr("weights"); arr("measurements"); arr("meals"); arr("customIng"); arr("exerciseLibrary"); arr("routines");
+    if ((data.exerciseLibrary || []).length > 500 || (data.routines || []).length > 200) throw new Error("Workout library in backup is too large.");
+    var customIds = Object.create(null), defaultIds = ["slgb", "bss", "sq", "pu", "slr", "plk", "ht", "rl", "rdl", "row", "pike", "db"];
+    (data.exerciseLibrary || []).forEach(function (e) {
+      if (!isRecord(e) || !validBackupId(e.id) || customIds[e.id] || defaultIds.indexOf(e.id) >= 0 || typeof e.name !== "string" || !e.name.trim() || e.name.length > 80 || typeof e.cue !== "string" || e.cue.length > 240 || (e.unit !== "reps" && e.unit !== "sec") || typeof e.side !== "boolean" || ["glute_bridge", "single_leg_knee", "squat", "hinge", "push", "pull", "core", "abduction", "other"].indexOf(e.category) < 0) throw new Error("A custom exercise in this backup is invalid.");
+      backupNumber(e.sets, 1, 10, "exercise sets"); backupNumber(e.lo, 1, 1000, "exercise lower target"); backupNumber(e.hi, e.lo, 1000, "exercise upper target");
+      if (Math.floor(e.sets) !== e.sets || Math.floor(e.lo) !== e.lo || Math.floor(e.hi) !== e.hi || typeof e.videoUrl !== "string" || WorkoutLibrary.safeVideoUrl(e.videoUrl) !== e.videoUrl) throw new Error("A custom exercise target or video link in this backup is invalid.");
+      customIds[e.id] = true;
+    });
+    var routineIds = Object.create(null);
+    (data.routines || []).forEach(function (r) {
+      if (!isRecord(r) || !validBackupId(r.id) || routineIds[r.id] || typeof r.name !== "string" || !r.name.trim() || r.name.length > 60 || !Array.isArray(r.items) || r.items.length < 1 || r.items.length > 30) throw new Error("A custom routine in this backup is invalid.");
+      var seenExercises = Object.create(null);
+      r.items.forEach(function (item) {
+        if (!isRecord(item) || typeof item.exerciseId !== "string" || (defaultIds.indexOf(item.exerciseId) < 0 && !customIds[item.exerciseId]) || seenExercises[item.exerciseId]) throw new Error("A routine exercise reference in this backup is invalid.");
+        backupNumber(item.sets, 1, 10, "routine sets"); backupNumber(item.lo, 1, 1000, "routine lower target"); backupNumber(item.hi, item.lo, 1e3, "routine upper target");
+        if (Math.floor(item.sets) !== item.sets || Math.floor(item.lo) !== item.lo || Math.floor(item.hi) !== item.hi) throw new Error("A routine target in this backup is invalid.");
+        seenExercises[item.exerciseId] = true;
+      });
+      routineIds[r.id] = true;
+    });
     (data.weights || []).forEach(function (w) { if (!isRecord(w) || !validBackupDate(w.date)) throw new Error("A weight record in this backup is invalid."); backupNumber(w.kg, 0.1, 1000, "weight"); });
+    (data.measurements || []).forEach(function (m) { if (!isRecord(m) || !validBackupDate(m.date) || m.date > today()) throw new Error("A progress measurement date in this backup is invalid."); ["waistCm", "hipCm"].forEach(function (k) { if (m[k] !== null && m[k] !== undefined) backupNumber(m[k], 20, 300, "measurement in cm"); }); if (m.waistCm == null && m.hipCm == null) throw new Error("A progress measurement must include waist or hip circumference."); });
     (data.customIng || []).forEach(function (g) { if (!isRecord(g) || typeof g.id !== "string" || typeof g.name !== "string") throw new Error("A custom ingredient in this backup is invalid."); ["k", "p", "c", "f"].forEach(function (k) { backupNumber(g[k], 0, 100000, "ingredient nutrition"); }); });
     (data.meals || []).forEach(function (m) {
       if (!isRecord(m) || typeof m.id !== "string" || typeof m.name !== "string" || !Array.isArray(m.lines) || (m.favorite !== undefined && typeof m.favorite !== "boolean")) throw new Error("A saved meal in this backup is invalid.");
@@ -1809,6 +2186,10 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         rec.entries.forEach(function (x) {
           if (!isRecord(x) || (x.id !== undefined && typeof x.id !== "string") || typeof x.n !== "string") throw new Error("A dated food entry in this backup is invalid.");
           ["k", "p", "c", "f"].forEach(function (k) { backupNumber(x[k], 0, 1000000, "dated food nutrition"); });
+          if (x.source !== undefined && (typeof x.source !== "string" || x.source.length > 160)) throw new Error("A food source note in this backup is invalid.");
+          if (x.unknown !== undefined && (!Array.isArray(x.unknown) || x.unknown.some(function (k) { return ["k", "p", "c", "f"].indexOf(k) < 0; }))) throw new Error("An unknown-nutrient marker in this backup is invalid.");
+          if (x.copiedFromDate !== undefined && (!validBackupDate(x.copiedFromDate) || x.copiedFromDate > d)) throw new Error("A copied-food date in this backup is invalid.");
+          if (x.copiedFromId !== undefined && (typeof x.copiedFromId !== "string" || x.copiedFromId.length > 200)) throw new Error("A copied-food reference in this backup is invalid.");
         });
       });
     }
@@ -1859,7 +2240,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   function prepareBackupImport(data) {
     validateBackupState(data);
     var b = blank(), out = b;
-    ["sessions", "weights", "drafts", "dayLog", "sleep", "meals", "customIng", "badges", "manualBusy", "pushed", "fuelDays", "fuelReconciled"].forEach(function (k) { if (data[k] !== undefined) out[k] = JSON.parse(JSON.stringify(data[k])); });
+    ["sessions", "weights", "measurements", "drafts", "dayLog", "sleep", "meals", "customIng", "exerciseLibrary", "routines", "badges", "manualBusy", "pushed", "fuelDays", "fuelReconciled"].forEach(function (k) { if (data[k] !== undefined) out[k] = JSON.parse(JSON.stringify(data[k])); });
     if (data.intake !== undefined) out.intake = JSON.parse(JSON.stringify(data.intake));
     else if (data.protein) out.intake = { date: data.protein.date || "", entries: (Array.isArray(data.protein.items) ? data.protein.items : []).map(function (i) { return { n: String(i.n || ""), k: 0, p: Number(i.g) || 0, c: 0, f: 0 }; }) };
     if (data.settings) {
@@ -1883,7 +2264,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (!hasCanonicalIntake && state.intake && Array.isArray(state.intake.entries)) foodEntries += state.intake.entries.length;
     return {
       workouts: state.sessions.length, weighIns: state.weights.length, sleepNights: Object.keys(state.sleep || {}).length,
-      foodEntries: foodEntries,
+      foodEntries: foodEntries, measurements: (state.measurements || []).length,
       savedMeals: state.meals.length, customIngredients: state.customIng.length
     };
   }
@@ -1892,10 +2273,11 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (!pendingBackupImport) return "";
     var incoming = backupCounts(pendingBackupImport.state), current = backupCounts(S), saved = pendingBackupImport.savedAt ? new Date(pendingBackupImport.savedAt).toLocaleString("en-GB") : "not recorded";
     return '<section class="panel" id="backup-preview" role="alertdialog" aria-labelledby="backup-preview-title" aria-describedby="backup-preview-warning"><header><h3 id="backup-preview-title">Review backup restore</h3></header><div class="body"><p class="cue">Backup saved: ' + esc(saved) + '</p><div class="list">' +
-      countLines("Workouts", current.workouts, incoming.workouts) + countLines("Weigh-ins", current.weighIns, incoming.weighIns) + countLines("Sleep records", current.sleepNights, incoming.sleepNights) + countLines("Food entries", current.foodEntries, incoming.foodEntries) + countLines("Saved meals", current.savedMeals, incoming.savedMeals) + countLines("Custom ingredients", current.customIngredients, incoming.customIngredients) +
+      countLines("Workouts", current.workouts, incoming.workouts) + countLines("Weigh-ins", current.weighIns, incoming.weighIns) + countLines("Sleep records", current.sleepNights, incoming.sleepNights) + countLines("Food entries", current.foodEntries, incoming.foodEntries) + countLines("Measurements", current.measurements, incoming.measurements) + countLines("Saved meals", current.savedMeals, incoming.savedMeals) + countLines("Custom ingredients", current.customIngredients, incoming.customIngredients) +
       '</div><p class="status err" id="backup-preview-warning">Restore replaces your current app data; it does not merge. Your current Home Assistant address and token are kept. Home Assistant sync and automatic calendar updates will be turned off.</p><div class="seg"><button type="button" id="bk-cancel">Cancel</button><button class="btn armed" type="button" id="bk-confirm">Replace this device’s data</button></div><p class="status' + (backupImportError ? ' err' : '') + '" aria-live="polite" id="backup-restore-status">' + esc(backupImportError) + '</p></div></section>';
   }
   function commitBackupImport(candidate) {
+    if (!storageWriter) throw new Error("Restore is unavailable because this tab does not hold the device storage lock.");
     var previous = S, priorRaw, priorSummary, priorFood, backupRaw, serialized, imported, storeWriteAttempted = false;
     try {
       if (backupRestoreConflict || localStorage.getItem(STORE_KEY) !== backupRestoreExpectedRaw) throw new Error("Saved app data changed after this backup was previewed. Restore was cancelled; reload and review the backup again.");
@@ -1928,6 +2310,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       localStorage.setItem(STORE_KEY, serialized);
       if (localStorage.getItem(STORE_KEY) !== serialized) throw new Error("Restored data could not be verified in device storage.");
       S = imported;
+      lastSeenStoredRaw = serialized; localReadFailed = false; saveFailed = false; setLastSaveMessage(S.savedAt);
       summaryEnabled = false; summaryFoodEnabled = false; clearTimeout(summaryTimer); summaryTimer = null; summaryPending = null;
       clearTimeout(summaryDayTimer); summaryDayTimer = null;
       clearTimeout(recTimer); recTimer = null; recAgain = false;
@@ -1966,11 +2349,17 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     }
   }
   function cancelBackupImport() { pendingBackupImport = null; backupRestoreExpectedRaw = null; backupRestoreConflict = false; render(); }
+  function backupReminderEnabled() { try { return localStorage.getItem(BACKUP_REMINDER_KEY) === "1"; } catch (e) { return false; } }
+  function noteBackupExported() { try { var now = String(Date.now()); localStorage.setItem(BACKUP_EXPORTED_KEY, now); localStorage.setItem(BACKUP_REMINDER_SHOWN_KEY, now); } catch (e) {} }
+  function maybeShowBackupReminder() {
+    try { if (!backupReminderEnabled()) return; var now = Date.now(), exported = Number(localStorage.getItem(BACKUP_EXPORTED_KEY)) || 0, shown = Number(localStorage.getItem(BACKUP_REMINDER_SHOWN_KEY)) || 0; if ((!exported || now - exported > 90 * 86400000) && now - shown > 30 * 86400000) { localStorage.setItem(BACKUP_REMINDER_SHOWN_KEY, String(now)); setTimeout(function () { toast("A backup may be useful · export from the menu"); }, 800); } } catch (e) {}
+  }
   function exportData() {
+    if (localReadFailed) { setLocalSaveStatus("Saved data could not be read, so a normal backup would be incomplete. Existing data has not been overwritten.", true); toast("Cannot export: saved data could not be read"); return; }
     var copy = JSON.parse(JSON.stringify(S)); copy.settings.ha.token = ""; copy.settings.ha.cache = null;
     var blob = new Blob([JSON.stringify(copy, null, 2)], { type: "application/json" }), a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = "hermes-glute-log-" + today() + ".json"; document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500); toast("Backup exported");
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1500); noteBackupExported(); toast("Backup exported");
   }
   function exportRecoveryData() {
     try {
@@ -2005,10 +2394,11 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (b.dataset.go) { if (tab === "fuel" && b.dataset.go !== "fuel") cancelPackagedSearch(); tab = b.dataset.go; setMenu(false); render(); window.scrollTo(0, 0); if (tab === "week" && S.settings.ha.url && S.settings.ha.cals.length) syncCalendar(true); return; }
     if (b.id === "m-export") { setMenu(false); exportData(); return; }
     if (b.id === "m-import") { tab = "log"; setMenu(false); render(); setTimeout(function () { var f = document.getElementById("bk-import"); if (f) f.scrollIntoView({ block: "center" }); }, 50); return; }
-    if (b.id === "m-refresh") { location.reload(); }
+    if (b.id === "m-refresh") { if ((saveFailed || localReadFailed || workoutDraft || pendingBackupImport) && !window.confirm("Some changes or a workout editor may not be safely stored. Refresh anyway and risk losing them?")) return; location.reload(); }
   });
   document.getElementById("rest-add").addEventListener("click", function () { restEnd += 15000; tickRest(); });
   document.getElementById("rest-skip").addEventListener("click", function () { clearInterval(restTimer); document.getElementById("rest").hidden = true; });
+  window.addEventListener("beforeunload", function (event) { if (saveFailed || localReadFailed || workoutDraft || pendingBackupImport) { event.preventDefault(); event.returnValue = ""; } });
 
   var view = document.getElementById("view");
   view.addEventListener("keydown", function (e) {
@@ -2019,6 +2409,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var inp = e.target, row = inp.closest(".set"), id = inp.id;
     if (row && inp.dataset.f) { draftFor(viewType).ex[row.dataset.ex][+row.dataset.i][inp.dataset.f] = inp.value; save(); return; }
     if (inp.dataset.wex !== undefined && inp.dataset.wfield) { workoutDraft.ex[+inp.dataset.wex].sets[+inp.dataset.wset][inp.dataset.wfield] = inp.value; return; }
+    if (inp.dataset.routineIndex !== undefined && inp.dataset.routineField && routineDraft) { routineDraft.items[+inp.dataset.routineIndex][inp.dataset.routineField] = inp.value; return; }
     if (inp.id === "workout-date") { workoutDraft.date = inp.value; return; }
     var h = S.settings.ha;
     if (id === "ha-url") { h.url = inp.value.trim(); save(); }
@@ -2032,6 +2423,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   });
   view.addEventListener("change", function (e) {
     var t = e.target, h = S.settings.ha;
+    if (t.id === "backup-reminder") { try { localStorage.setItem(BACKUP_REMINDER_KEY, t.checked ? "1" : "0"); toast(t.checked ? "Optional backup reminder enabled" : "Backup reminder off"); } catch (e) { t.checked = false; toast("Could not save reminder preference"); } return; }
     if (t.id === "fuel-date") {
       if (!validFuelDate(t.value, true)) { toast("Choose a real date no later than today"); render(); return; }
       fuelDate = t.value; fuelEditId = null; render(); return;
@@ -2046,6 +2438,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         localStorage.setItem(SUMMARY_FOOD_ENABLED_KEY, summaryFoodEnabled ? "1" : "0");
         if (summaryFoodEnabled) localStorage.removeItem(SUMMARY_RESTORE_BLOCKED_KEY);
       } catch (e) {}
+      refreshSummaryPreview();
       if (summaryOptedIn()) {
         setSummaryStatus(summaryFoodEnabled ? "Food-detail sharing selected. This sends v2 only; upgrade the Home Assistant receiver first." : (summaryV2Accepted() ? "Food-detail sharing is off. Future v2 snapshots contain an empty food log; repository history remains." : "Food-detail sharing is off. No food entries are sent."), false);
         requestFreshSummarySync();
@@ -2055,7 +2448,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (t.id === "ha-summary-enabled") {
       summaryEnabled = !!t.checked;
       try { localStorage.setItem(SUMMARY_ENABLED_KEY, summaryEnabled ? "1" : "0"); } catch (err) { summaryEnabled = false; }
-      summaryOptedIn();
+      summaryOptedIn(); refreshSummaryPreview();
       var restoreBlocked = false;
       try { restoreBlocked = localStorage.getItem(SUMMARY_RESTORE_BLOCKED_KEY) === "1"; } catch (blockReadError) {}
       if (restoreBlocked && t.checked) {
@@ -2098,6 +2491,10 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   });
   view.addEventListener("click", function (e) {
     var t = e.target;
+    var progressNav = t.closest("[data-progress-month]");
+    if (progressNav) { progressMonthShift = Math.min(0, progressMonthShift + Number(progressNav.dataset.progressMonth)); progressSelectedDate = null; render(); return; }
+    var progressDay = t.closest("[data-progress-date]");
+    if (progressDay && !progressDay.disabled) { progressSelectedDate = progressDay.dataset.progressDate; render(); return; }
     var recon = t.closest("[data-fuel-reconcile]");
     if (recon) {
       if (!fuelNeedsReconcile(fuelDate)) return;
@@ -2134,13 +2531,19 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       var quickSelect = document.querySelector('[data-qportion="' + quickFoodButton.dataset.qfood + '"]'), quickGrams = strictNum(quickSelect && quickSelect.value);
       var quickPortion = quickSpec && quickSpec.portions.filter(function (p) { return p.g === quickGrams; })[0];
       if (!quickSpec || !quickIng || !quickPortion) { toast("Choose a listed portion first"); return; }
-      if (!logEntry(quickIng.name + " · " + quickPortion.label, FuelFood.portion(quickIng, quickPortion.g), fuelDate)) { toast("Choose how to reconcile the saved daily total first"); return; }
+      if (!logEntry(quickIng.name + " · " + quickPortion.label, FuelFood.portion(quickIng, quickPortion.g), fuelDate, 'Quick portions · approximate local ingredient values per 100 g/ml')) { toast("Choose how to reconcile the saved daily total first"); return; }
       toast("Logged " + quickIng.name + " · " + quickPortion.label); checkBadges(); render(); return;
+    }
+    if (t.closest("#fuel-copy-yesterday")) {
+      var copiedCount = copyPreviousDayFoods();
+      if (copiedCount < 0) { toast("Choose how to reconcile the saved daily total first"); return; }
+      if (!copiedCount && !fuelEntriesFor(addDays(fuelDate, -1)).length) { toast("No itemized foods saved for yesterday"); return; }
+      toast(copiedCount ? "Copied " + copiedCount + " food entries" : "Those foods were already copied"); render(); return;
     }
     if (t.closest("#fuel-add")) {
       var nmFuel = document.getElementById("fuel-name").value.trim(), valsFuel = ["fuel-k", "fuel-p", "fuel-c", "fuel-f"].map(function (id) { return fuelMacro(document.getElementById(id).value); });
-      if (!nmFuel || nmFuel.length > 80 || valsFuel.some(function (v) { return v === null; })) { toast("Enter a food name and valid non-negative macros"); return; }
-      if (!logEntry(nmFuel, { k: valsFuel[0], p: valsFuel[1], c: valsFuel[2], f: valsFuel[3] }, fuelDate)) { toast("Choose how to reconcile the saved daily total first"); return; }
+      if (!nmFuel || nmFuel.length > 80 || valsFuel.some(function (v) { return v !== null && v < 0; })) { toast("Enter a food name and valid non-negative macros; leave unknown values blank"); return; }
+      if (!logEntry(nmFuel, { k: valsFuel[0], p: valsFuel[1], c: valsFuel[2], f: valsFuel[3] }, fuelDate, fuelDraft && fuelDraft.source ? fuelDraft.source : 'Manual entry · values entered by user')) { toast("Choose how to reconcile the saved daily total first"); return; }
       fuelEditId = null; fuelDraft = null; toast("Food saved for " + fmtDate(fuelDate)); render(); return;
     }
     var editFuel = t.closest("[data-fuel-edit]");
@@ -2151,10 +2554,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       if (!fuelCanMutate(fuelDate)) { toast("Choose how to reconcile the saved daily total first"); return; }
       var editRow = saveFuel.closest(".item"), newName = editRow.querySelector('[data-fuel-edit="name"]').value.trim();
       var newVals = ["k", "p", "c", "f"].map(function (key) { return fuelMacro(editRow.querySelector('[data-fuel-edit="' + key + '"]').value); });
-      if (!newName || newName.length > 80 || newVals.some(function (v) { return v === null; })) { toast("Enter a food name and valid non-negative macros"); return; }
       var updateList = fuelEntriesFor(fuelDate), updateEntry = updateList.filter(function (x) { return x.id === saveFuel.dataset.fuelSave; })[0];
       if (!updateEntry) { toast("That food entry was not found"); return; }
-      updateEntry.n = newName; updateEntry.k = r0(newVals[0]); updateEntry.p = r1(newVals[1]); updateEntry.c = r1(newVals[2]); updateEntry.f = r1(newVals[3]);
+      if (!updateFuelEntry(updateEntry, newName, newVals)) { toast("Enter a name and valid values; leave only unrecorded nutrients blank"); return; }
       S.fuelDays[fuelDate] = { entries: updateList }; fuelEditId = null; updDay(fuelDate); save(); toast("Food updated"); render(); return;
     }
     if (t.closest("#bk-cancel")) { backupImportError = ""; cancelBackupImport(); return; }
@@ -2222,7 +2624,27 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     }
     var wdel = t.closest("[data-weight-del]");
     if (wdel) { if (wdel.dataset.armed) { deleteWeightRecord(wdel.dataset.weightDel); if (weightEditId === wdel.dataset.weightDel) { weightEditId = null; weightEditDate = null; weightEditSt = ""; weightEditLb = ""; } sortHistory(); save(); render(); } else { wdel.dataset.armed = "1"; wdel.textContent = "Sure?"; wdel.classList.add("armed"); } return; }
+    if (t.closest("#routine-new")) { beginRoutineEdit(null); return; }
+    if (t.closest("#routine-ex-add")) { addRoutineExercise(); return; }
+    if (t.closest("#routine-save")) { saveCustomRoutine(); return; }
+    if (t.closest("#routine-cancel")) { routineDraft = null; routineEditId = null; render(); return; }
+    var routineEdit = t.closest("[data-routine-edit]"); if (routineEdit) { beginRoutineEdit(routineEdit.dataset.routineEdit); return; }
+    var routineRemove = t.closest("[data-routine-remove]"); if (routineRemove && routineDraft) { routineDraft.items.splice(+routineRemove.dataset.routineRemove, 1); render(); return; }
+    var routineSwap = t.closest("[data-routine-swap]"); if (routineSwap) { substituteRoutineExercise(+routineSwap.dataset.routineSwap); return; }
+    var routineDelete = t.closest("[data-routine-del]"); if (routineDelete) { removeCustomRoutine(routineDelete.dataset.routineDel); return; }
+    var routineUse = t.closest("[data-use-routine]"); if (routineUse) { launchRoutine(routineUse.dataset.useRoutine); return; }
+    if (t.closest("#lib-save")) { saveLibraryExercise(); return; }
+    if (t.closest("#lib-cancel")) { exerciseEditId = null; render(); return; }
+    var exerciseEdit = t.closest("[data-exercise-edit]"); if (exerciseEdit) { exerciseEditId = exerciseEdit.dataset.exerciseEdit; render(); return; }
+    var exerciseDelete = t.closest("[data-exercise-del]"); if (exerciseDelete) { removeLibraryExercise(exerciseDelete.dataset.exerciseDel); return; }
+    if (t.closest("#measure-save")) {
+      if (!saveMeasurements()) { toast("Choose a valid date and enter waist or hip between 20 and 300 cm"); return; }
+      save(); toast("Measurements saved on this device"); render(); return;
+    }
+    var measureDelete = t.closest("[data-measure-del]");
+    if (measureDelete) { if (!removeMeasurements(measureDelete.dataset.measureDel)) return; render(); return; }
     if (t.closest("#workout-new")) { beginNewWorkout(); return; }
+    if (t.closest("#workout-load-routine")) { loadRoutineIntoWorkout(); return; }
     if (t.closest("#workout-cancel")) { workoutDraft = null; workoutEditId = null; render(); return; }
     if (t.closest("#workout-save")) { saveHistoricalWorkout(); return; }
     var wedit = t.closest("[data-wedit]"); if (wedit) { beginWorkoutEdit(wedit.dataset.wedit); return; }
@@ -2232,7 +2654,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       var exid = document.getElementById("workout-ex-choice").value, def = planEx(exid);
       if (!def) { toast("Choose an exercise first"); return; }
       if (workoutDraft.ex.some(function (x) { return x.id === exid; })) { toast("That exercise is already listed"); return; }
-      workoutDraft.ex.push({ id: def.id, name: def.name, unit: def.unit, sets: [{ reps: "", load: "0" }] }); render(); return;
+      workoutDraft.ex.push({ id: def.id, name: def.name, unit: def.unit, side: !!def.side, cue: def.cue || "", videoUrl: def.videoUrl || "", sets: [{ reps: "", load: "0" }] }); render(); return;
     }
     var xdel = t.closest("[data-wex-del]"); if (xdel) { workoutDraft.ex.splice(+xdel.dataset.wexDel, 1); render(); return; }
     var addSet = t.closest("[data-wset-add]"); if (addSet) { workoutDraft.ex[+addSet.dataset.wsetAdd].sets.push({ reps: "", load: "0" }); render(); return; }
@@ -2257,7 +2679,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       if (m) {
         var mealNutrition = mealNutritionForLog(m.lines, m.servings);
         if (!mealNutrition) { toast("Cannot log this meal: a referenced ingredient is missing or invalid. Edit the meal to repair it first."); return; }
-        if (!logEntry(m.name, mealNutrition, fuelDate)) toast("Choose how to reconcile the saved daily total first");
+        if (!logEntry(m.name, mealNutrition, fuelDate, 'Saved meal · calculated from current local ingredient values')) toast("Choose how to reconcile the saved daily total first");
         else { toast("Logged " + m.name + " · " + fmtDate(fuelDate)); checkBadges(); render(); }
       }
       return;
@@ -2275,7 +2697,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       if (!S.build.lines.length) { toast("Add an ingredient first"); return; }
       var buildNutrition = mealNutritionForLog(S.build.lines, S.build.servings);
       if (!buildNutrition) { toast("Cannot log this meal: a referenced ingredient is missing or invalid. Remove or restore it first."); return; }
-      if (!logEntry(S.build.name || "Custom meal", buildNutrition, fuelDate)) { toast("Choose how to reconcile the saved daily total first"); return; }
+      if (!logEntry(S.build.name || "Custom meal", buildNutrition, fuelDate, 'Meal builder · calculated from current local ingredient values')) { toast("Choose how to reconcile the saved daily total first"); return; }
       toast("Logged 1 serving · " + fmtDate(fuelDate)); checkBadges(); render(); return;
     }
     if (t.closest("#b-save")) {
@@ -2309,21 +2731,61 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   window.addEventListener("pageshow", onSummaryResume);
   window.addEventListener("focus", onSummaryResume);
   if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) {
-    window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js").catch(function () {}); });
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("sw.js").then(function (registration) {
+        function showWaitingUpdate() { var el = document.getElementById("app-update-status"); if (el) { el.textContent = "An app update is ready. When your current draft is safe, close all Glute Log tabs and reopen the app. Updates never force a reload."; el.hidden = false; } }
+        if (registration.waiting && navigator.serviceWorker.controller) showWaitingUpdate();
+        registration.addEventListener("updatefound", function () { var installing = registration.installing; if (!installing) return; installing.addEventListener("statechange", function () { if (installing.state === "installed" && navigator.serviceWorker.controller) showWaitingUpdate(); }); });
+      }).catch(function () {});
+    });
   }
-  loadLocal();
-  summaryOptedIn();
-  summaryFoodOptedIn();
-  summaryLastJson = JSON.stringify(summaryData());
-  summaryDayKey = today();
-  haOpen = !S.settings.ha.url;
-  view.addEventListener("toggle", function (e) { if (e.target.id === "ha-details") haOpen = e.target.open; }, true);
-  render();
-  scheduleSummaryDateRefresh();
-  requestFreshSummarySync();
-  checkBadges();
-  var cache = S.settings.ha.cache;
-  if (S.settings.ha.url && S.settings.ha.cals.length && (!cache || Date.now() - cache.at > 30 * 60000)) syncCalendar(true);
+  function setAppInteractive(enabled) {
+    [document.querySelector(".wrap"), document.getElementById("scrim"), document.getElementById("drawer"), document.getElementById("rest"), document.getElementById("toast"), document.getElementById("tabs")].forEach(function (el) {
+      if (!el) return;
+      el.inert = !enabled;
+      if (enabled) el.removeAttribute("aria-hidden"); else el.setAttribute("aria-hidden", "true");
+    });
+  }
+  function startApp(readOnly) {
+    loadLocal(!readOnly);
+    summaryOptedIn();
+    summaryFoodOptedIn();
+    try { summaryLastSuccessMs = Number(localStorage.getItem(SUMMARY_LAST_SUCCESS_KEY)) || 0; } catch (e) { summaryLastSuccessMs = 0; }
+    summaryLastJson = JSON.stringify(summaryData());
+    summaryDayKey = today();
+    haOpen = !S.settings.ha.url;
+    view.addEventListener("toggle", function (e) { if (e.target.id === "ha-details") haOpen = e.target.open; }, true);
+    render();
+    if (readOnly) return;
+    maybeShowBackupReminder();
+    scheduleSummaryDateRefresh();
+    requestFreshSummarySync();
+    checkBadges();
+    var cache = S.settings.ha.cache;
+    if (S.settings.ha.url && S.settings.ha.cals.length && (!cache || Date.now() - cache.at > 30 * 60000)) syncCalendar(true);
+  }
+  document.getElementById("storage-lock-export").addEventListener("click", exportData);
+  document.getElementById("storage-lock-recovery").addEventListener("click", exportRecoveryData);
+  document.getElementById("storage-lock-retry").addEventListener("click", function () { location.reload(); });
+  acquireStorageWriter(function (owned, reason) {
+    var gate = document.getElementById("storage-lock-gate");
+    startApp(!owned);
+    if (owned) { setAppInteractive(true); gate.hidden = true; return; }
+    var title = document.getElementById("storage-lock-title"), message = document.getElementById("storage-lock-message");
+    if (reason === "busy") {
+      title.textContent = "Another tab is saving this app";
+      message.textContent = "Your saved data is protected. Close the other Glute Log tab, then reload this tab to edit. You can export a backup below.";
+    } else if (reason === "unsupported") {
+      title.textContent = "Safe editing is unavailable here";
+      message.textContent = "This browser does not provide an exclusive-tab storage lock, so editing is disabled to protect your saved data. Export a backup or open Glute Log in a current Chrome browser or PWA.";
+    } else {
+      title.textContent = "Could not secure device storage";
+      message.textContent = "This tab could not confirm exclusive access to saved data, so editing is disabled. Reload and try again; your saved data was not changed.";
+    }
+    document.getElementById("storage-lock-export").hidden = localReadFailed;
+    document.getElementById("storage-lock-recovery").hidden = false;
+    document.getElementById("storage-lock-retry").hidden = reason === "unsupported";
+  });
 })();
 </script>
 </body>
