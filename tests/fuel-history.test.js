@@ -9,7 +9,7 @@ function between(start, end) {
   return html.slice(a, b);
 }
 const code = [
-  between('  function validFuelDate(', '  function loadLocal()'),
+  between('  function validFuelDate(', '  function acquireStorageWriter('),
   between('  function fuelEntriesFor(', '  function macText('),
   between('  function summaryDateOk(', '  function summaryOptedIn()'),
   between('  function summaryFoodLog(', '  function summaryPayload(')
