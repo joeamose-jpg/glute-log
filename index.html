@@ -1565,15 +1565,14 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
         packagedDetailController = null; updatePackagedLookupDom();
       });
   }
-  function focusFuelEntryAfterReview() {
+  function scrollFuelEntryAfterReview() {
+    // render() replaces #view contents; resolve the newly mounted field after it runs.
+    // Scrolling without focusing avoids popping up the mobile keyboard unexpectedly.
     var nameInput = document.getElementById('fuel-name');
-    if (!nameInput) return;
-    try { nameInput.focus({ preventScroll: true }); } catch (err) { nameInput.focus(); }
-    if (typeof nameInput.scrollIntoView === 'function') {
-      var reduceMotion = false;
-      try { reduceMotion = typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (err) {}
-      nameInput.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
-    }
+    if (!nameInput || typeof nameInput.scrollIntoView !== 'function') return;
+    var reduceMotion = false;
+    try { reduceMotion = typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (err) {}
+    nameInput.scrollIntoView({ block: 'center', behavior: reduceMotion ? 'auto' : 'smooth' });
   }
   function reviewPackagedProduct(index) {
     var product = packagedLookup.items[index];
@@ -1591,7 +1590,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (product.kcal === null && product.kcalReason) toast('Calories are blank: ' + product.kcalReason + ' Check the package before adding food.');
     else if (product.protein === null || product.carbs === null || product.fat === null) toast('Some as-sold macro values are missing or conflicting and remain blank. Check the package before adding food.');
     render();
-    focusFuelEntryAfterReview();
+    scrollFuelEntryAfterReview();
   }
   function stagedFuelHint(fd) {
     if (!fd.name) return '';
