@@ -1655,7 +1655,6 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     v.innerHTML = tab === "today" ? viewToday() : tab === "plan" ? viewPlan() : tab === "week" ? viewWeek() : tab === "log" ? viewLog() : viewFuel();
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function (b) { if (b.dataset.tab === tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
     document.getElementById("today-label").textContent = fmtDate(today());
-    updatePersistenceWarning();
     var tg = document.getElementById("t-kcal"); if (tg) { tg.value = S.settings.kcal || ""; document.getElementById("t-prot").value = S.settings.protein || ""; }
   }
   function toast(msg) { var t = document.getElementById("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(function () { t.hidden = true; }, 2200); }
