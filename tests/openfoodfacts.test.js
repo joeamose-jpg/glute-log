@@ -221,6 +221,17 @@ const fields = {
   "packaged-search-results": { innerHTML: "" },
   "fuel-name": makeFuelNameNode()
 };
+const todayLabel = { textContent: "" };
+const viewNode = {
+  _innerHTML: "",
+  set innerHTML(value) {
+    this._innerHTML = value;
+    mockContext.renderCount++;
+    if (fields["fuel-name"]) fields["fuel-name"].isConnected = false;
+    if (String(value).includes('id="fuel-name"')) fields["fuel-name"] = makeFuelNameNode();
+  },
+  get innerHTML() { return this._innerHTML; }
+};
 const mockContext = vm.createContext({
   FuelFood,
   S: { settings: {}, fuelDays: {} },
@@ -242,10 +253,16 @@ const mockContext = vm.createContext({
   viewHandlers: {},
   reducedMotion: false,
   window: { matchMedia: () => ({ matches: mockContext.reducedMotion }) },
-  render() { mockContext.renderCount++; fields["fuel-name"] = makeFuelNameNode(); },
+  viewFuel() { return '<input id="fuel-name">'; },
+  today() { return "2026-12-31"; },
+  fmtDate() { return "Thu, 31 Dec"; },
   toast(message) { mockContext.lastToast = message; },
   view: { addEventListener(type, handler) { mockContext.viewHandlers[type] = handler; } },
-  document: { getElementById: id => fields[id], querySelector: selector => selector === '[data-packaged-amount="0"]' ? { value: "250" } : null },
+  document: {
+    getElementById(id) { return id === "view" ? viewNode : id === "today-label" ? todayLabel : fields[id]; },
+    querySelectorAll() { return []; },
+    querySelector(selector) { return selector === '[data-packaged-amount="0"]' ? { value: "250" } : null; }
+  },
   localStorage: { getItem: () => null, setItem() { storageWrites++; }, removeItem() { storageWrites++; } },
   fetch(url, options) {
     return new Promise((resolve, reject) => {
@@ -263,6 +280,14 @@ const mockContext = vm.createContext({
   esc: s => String(s).replace(/[&<>"']/g, "_")
 });
 vm.runInContext(html.slice(functionStart, functionEnd) + "\nthis.runSearch = searchPackaged; this.cancelSearch = cancelPackagedSearch; this.reviewProduct = reviewPackagedProduct; this.updateResults = updatePackagedLookupDom; this.resultsHtml = packagedResultsHtml; this.stagedHint = stagedFuelHint; this.getDraft = () => fuelDraft; this.setDraft = value => { fuelDraft = value; };", mockContext);
+const renderStart = html.indexOf("  function render() {", functionEnd);
+const renderEnd = html.indexOf("  function toast(msg) {", renderStart);
+assert.ok(renderStart >= 0 && renderEnd > renderStart, "production render function exists");
+vm.runInContext(html.slice(renderStart, renderEnd) + "this.render = render;", mockContext);
+assert.doesNotThrow(() => mockContext.render(), "production render completes without a missing persistence-warning function");
+assert.equal(mockContext.renderCount, 1, "production render mounts the view");
+assert.equal(fields["fuel-name"].isConnected, true, "render mounts the fuel-name field");
+mockContext.renderCount = 0;
 const clickListenerStart = html.indexOf('  view.addEventListener("click", function (e) {', functionEnd);
 const clickListenerEnd = html.indexOf("\n  });", clickListenerStart) + "\n  });".length;
 assert.ok(clickListenerStart >= 0 && clickListenerEnd > clickListenerStart, "delegated view click handler is located");
