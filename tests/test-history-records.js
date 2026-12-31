@@ -13,6 +13,7 @@ const context = {
   sleepEditDate: null, sleepEditValue: "", weightEditId: null, weightEditDate: null, weightEditSt: "", weightEditLb: "", workoutEditId: null, workoutDraft: null,
   PLAN: { A: { name: "Workout A", ex: [{ id: "sq", name: "Squat", unit: "reps" }] }, B: { name: "Workout B", ex: [{ id: "row", name: "Row", unit: "reps" }] } },
   today: () => "2026-12-24",
+  summaryFoodOptedIn: () => false, // Historical-record tests keep private food export disabled.
   weekKey: d => d.slice(0, 8) + "22",
   perWeek: () => 2,
   planEx(id) { return [...context.PLAN.A.ex, ...context.PLAN.B.ex].find(x => x.id === id) || null; },
