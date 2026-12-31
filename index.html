@@ -257,7 +257,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
 </head>
 <body>
 <div class="storage-lock-gate" id="storage-lock-gate" role="status" aria-live="polite">
-  <section class="storage-lock-card"><h2 id="storage-lock-title">Checking safe device access</h2><p id="storage-lock-message">The app is waiting to confirm this tab is the only one allowed to save your data.</p><div class="storage-lock-actions"><button class="btn" type="button" id="storage-lock-export" hidden>Export a backup</button><button class="btn" type="button" id="storage-lock-retry" hidden>Reload this tab</button></div></section>
+  <section class="storage-lock-card"><h2 id="storage-lock-title">Checking safe device access</h2><p id="storage-lock-message">The app is waiting to confirm this tab is the only one allowed to save your data.</p><div class="storage-lock-actions"><button class="btn" type="button" id="storage-lock-export" hidden>Export a backup</button><button class="btn" type="button" id="storage-lock-recovery" hidden>Export recovery copy</button><button class="btn" type="button" id="storage-lock-retry" hidden>Reload this tab</button></div></section>
 </div>
 <div class="wrap" inert aria-hidden="true">
   <div class="top"><button class="menu-btn" id="menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="drawer"><span class="burger" aria-hidden="true"></span></button><h1>Hermes // Glute log</h1><span class="sub" id="today-label"></span></div>
@@ -2717,21 +2717,53 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       }).catch(function () {});
     });
   }
-  loadLocal();
-  summaryOptedIn();
-  summaryFoodOptedIn();
-  try { summaryLastSuccessMs = Number(localStorage.getItem(SUMMARY_LAST_SUCCESS_KEY)) || 0; } catch (e) { summaryLastSuccessMs = 0; }
-  summaryLastJson = JSON.stringify(summaryData());
-  summaryDayKey = today();
-  haOpen = !S.settings.ha.url;
-  view.addEventListener("toggle", function (e) { if (e.target.id === "ha-details") haOpen = e.target.open; }, true);
-  render();
-  maybeShowBackupReminder();
-  scheduleSummaryDateRefresh();
-  requestFreshSummarySync();
-  checkBadges();
-  var cache = S.settings.ha.cache;
-  if (S.settings.ha.url && S.settings.ha.cals.length && (!cache || Date.now() - cache.at > 30 * 60000)) syncCalendar(true);
+  function setAppInteractive(enabled) {
+    [document.querySelector(".wrap"), document.getElementById("scrim"), document.getElementById("drawer"), document.getElementById("rest"), document.getElementById("toast"), document.getElementById("tabs")].forEach(function (el) {
+      if (!el) return;
+      el.inert = !enabled;
+      if (enabled) el.removeAttribute("aria-hidden"); else el.setAttribute("aria-hidden", "true");
+    });
+  }
+  function startApp(readOnly) {
+    loadLocal(!readOnly);
+    summaryOptedIn();
+    summaryFoodOptedIn();
+    try { summaryLastSuccessMs = Number(localStorage.getItem(SUMMARY_LAST_SUCCESS_KEY)) || 0; } catch (e) { summaryLastSuccessMs = 0; }
+    summaryLastJson = JSON.stringify(summaryData());
+    summaryDayKey = today();
+    haOpen = !S.settings.ha.url;
+    view.addEventListener("toggle", function (e) { if (e.target.id === "ha-details") haOpen = e.target.open; }, true);
+    render();
+    if (readOnly) return;
+    maybeShowBackupReminder();
+    scheduleSummaryDateRefresh();
+    requestFreshSummarySync();
+    checkBadges();
+    var cache = S.settings.ha.cache;
+    if (S.settings.ha.url && S.settings.ha.cals.length && (!cache || Date.now() - cache.at > 30 * 60000)) syncCalendar(true);
+  }
+  document.getElementById("storage-lock-export").addEventListener("click", exportData);
+  document.getElementById("storage-lock-recovery").addEventListener("click", exportRecoveryData);
+  document.getElementById("storage-lock-retry").addEventListener("click", function () { location.reload(); });
+  acquireStorageWriter(function (owned, reason) {
+    var gate = document.getElementById("storage-lock-gate");
+    startApp(!owned);
+    if (owned) { setAppInteractive(true); gate.hidden = true; return; }
+    var title = document.getElementById("storage-lock-title"), message = document.getElementById("storage-lock-message");
+    if (reason === "busy") {
+      title.textContent = "Another tab is saving this app";
+      message.textContent = "Your saved data is protected. Close the other Glute Log tab, then reload this tab to edit. You can export a backup below.";
+    } else if (reason === "unsupported") {
+      title.textContent = "Safe editing is unavailable here";
+      message.textContent = "This browser does not provide an exclusive-tab storage lock, so editing is disabled to protect your saved data. Export a backup or open Glute Log in a current Chrome browser or PWA.";
+    } else {
+      title.textContent = "Could not secure device storage";
+      message.textContent = "This tab could not confirm exclusive access to saved data, so editing is disabled. Reload and try again; your saved data was not changed.";
+    }
+    document.getElementById("storage-lock-export").hidden = localReadFailed;
+    document.getElementById("storage-lock-recovery").hidden = false;
+    document.getElementById("storage-lock-retry").hidden = reason === "unsupported";
+  });
 })();
 </script>
 </body>
