@@ -20,7 +20,7 @@ function declaration(name) {
   const end = app.indexOf("\n  function ", start + 1);
   return app.slice(start, end === -1 ? app.length : end);
 }
-["allExercises", "planEx", "planForDraft", "stageOf", "beginWorkoutEdit"].forEach(name => vm.runInContext(declaration(name), context));
+["allExercises", "planEx", "emptyDraftSets", "draftRowsAreBlank", "ensureDraftExercise", "planForDraft", "stageOf", "beginWorkoutEdit"].forEach(name => vm.runInContext(declaration(name), context));
 
 const workoutB = JSON.parse(JSON.stringify(context.PLAN.B));
 const brdl = workoutB.ex.find(exercise => exercise.id === "sys_brdl_v1");
@@ -58,7 +58,9 @@ const legacyDraft = { date: "2027-01-02", ex: { rdl: [{ reps: "10", load: "5", d
 const legacyDraftBefore = JSON.stringify(legacyDraft);
 const legacyDraftPlan = JSON.parse(JSON.stringify(context.planForDraft("B", legacyDraft)));
 assert.ok(legacyDraftPlan.ex.some(exercise => exercise.id === "rdl"));
-assert.equal(JSON.stringify(legacyDraft), legacyDraftBefore, "draft compatibility does not mutate stored entries");
+assert.ok(legacyDraftPlan.ex.some(exercise => exercise.id === "sys_brdl_v1"), "entered legacy rows remain visible beside the new movement");
+assert.deepEqual(JSON.parse(JSON.stringify(legacyDraft.ex.rdl)), JSON.parse(legacyDraftBefore).ex.rdl, "legacy entries are not mutated while adding the new movement");
+assert.equal(legacyDraft.ex.sys_brdl_v1.length, 3, "missing bilateral draft rows are initialized");
 const freshPlan = JSON.parse(JSON.stringify(context.planForDraft("B", { date: "2027-01-02", ex: { sys_brdl_v1: [] } })));
 assert.ok(freshPlan.ex.some(exercise => exercise.id === "sys_brdl_v1"), "new same-day drafts use the bilateral exercise");
 const mixedPlan = JSON.parse(JSON.stringify(context.planForDraft("B", { date: "2027-01-02", ex: { rdl: [{ reps: "9", load: "4", done: true }], sys_brdl_v1: [{ reps: "10", load: "5", done: false }] } })));
