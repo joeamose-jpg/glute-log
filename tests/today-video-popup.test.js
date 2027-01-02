@@ -11,7 +11,7 @@ const scriptEnd = html.indexOf("</script>", scriptStart);
 assert.notEqual(scriptStart, -1, "app script exists");
 assert.notEqual(scriptEnd, -1, "app script is closed");
 const app = html.slice(scriptStart + "<script>\n".length, scriptEnd);
-const defaultIds = ["slgb", "bss", "sq", "pu", "slr", "plk", "ht", "rl", "brdl", "row", "pike", "db"];
+const defaultIds = ["slgb", "bss", "sq", "pu", "slr", "plk", "ht", "rl", "sys_brdl_v1", "row", "pike", "db"];
 
 function mustMatch(source, pattern, message) {
   assert.ok(pattern.test(source), message);
@@ -93,8 +93,8 @@ test("video IDs are a static allowlist for the default exercises", () => {
   assert.ok(allowlist, "one literal ID map controls which default exercises can play a video");
   const mapped = defaultIds.filter((id) => allowlist.ids.has(id));
   assert.equal(mapped.length, defaultIds.length - 1, "all default exercises except the deliberately unlinked backpack RDL have a valid video ID");
-  assert.equal(allowlist.ids.has("brdl"), false, "the backpack RDL does not inherit a different movement's clip");
-  assert.equal(allowlist.ids.has("rdl"), false, "the legacy single-leg RDL clip is not offered");
+  assert.equal(allowlist.ids.has("sys_brdl_v1"), false, "the backpack RDL does not inherit a different movement's clip");
+  assert.equal(allowlist.ids.has("rdl"), true, "the legacy single-leg RDL retains its historical clip");
   assert.equal(new Set(mapped.map((id) => allowlist.ids.get(id))).size, mapped.length, "each mapped default exercise has its own valid 11-character video ID");
 });
 
