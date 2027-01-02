@@ -55,7 +55,7 @@ assert.equal(context.sumLines([]), null, "empty meals are not loggable zero meal
 assert.equal(context.sumLines([{ id: "zero", g: 0 }]), null, "zero amount is invalid");
 
 // Verify the UI action paths use the guards before their write/log calls.
-assert.match(app, /if \(!mealNutrition\) \{ toast\("Cannot log this meal:/);
+assert.match(app, /if \(!mealPayload\) \{ toast\(fuelMealSelection\(m, fuelMealPortionState\(m\.id\)\)\.reason/);
 assert.match(app, /if \(!buildNutrition\) \{ toast\("Cannot log this meal:/);
 assert.match(app, /if \(!sumLines\(S\.build\.lines\)\) \{ toast\("Cannot save this meal:/);
 assert.match(app, /var blockedUses = ingredientDeletionBlockers\(idel\.dataset\.idel\);\s*if \(blockedUses\.length\) \{ toast\("Cannot remove ingredient:/);
