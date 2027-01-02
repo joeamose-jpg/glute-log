@@ -2,7 +2,7 @@
 (function (root) {
   "use strict";
   var CATEGORIES = ["glute_bridge", "single_leg_knee", "squat", "hinge", "push", "pull", "core", "abduction", "other"];
-  var DEFAULT_CATEGORIES = { slgb: "glute_bridge", ht: "glute_bridge", bss: "single_leg_knee", rl: "single_leg_knee", sq: "squat", rdl: "hinge", pu: "push", pike: "push", row: "pull", slr: "abduction", plk: "core", db: "core" };
+  var DEFAULT_CATEGORIES = { slgb: "glute_bridge", ht: "glute_bridge", bss: "single_leg_knee", rl: "single_leg_knee", sq: "squat", rdl: "hinge", brdl: "hinge", pu: "push", pike: "push", row: "pull", slr: "abduction", plk: "core", db: "core" };
   function safeVideoUrl(value) {
     var text = String(value == null ? "" : value).trim();
     if (!text) return "";
