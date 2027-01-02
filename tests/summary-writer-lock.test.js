@@ -120,7 +120,7 @@ test('late Web Lock failure aborts stale request and invalidates its generation'
   assert.equal(h.acceptedWrites, 0);
 });
 
-test('visible UI label matches 2.0.1 release metadata', () => {
-  assert.match(html, /Hermes glute log v2\.0\.1/);
+test('visible UI label matches 2.0.2 release metadata', () => {
+  assert.match(html, /Hermes glute log v2\.0\.2/);
   assert.doesNotMatch(html, /Hermes glute log v5/);
 });
