@@ -11,7 +11,7 @@ const scriptEnd = html.indexOf("</script>", scriptStart);
 assert.notEqual(scriptStart, -1, "app script exists");
 assert.notEqual(scriptEnd, -1, "app script is closed");
 const app = html.slice(scriptStart + "<script>\n".length, scriptEnd);
-const defaultIds = ["slgb", "bss", "sq", "pu", "slr", "plk", "ht", "rl", "rdl", "row", "pike", "db"];
+const defaultIds = ["slgb", "bss", "sq", "pu", "slr", "plk", "ht", "rl", "sys_brdl_v1", "row", "pike", "db"];
 
 function mustMatch(source, pattern, message) {
   assert.ok(pattern.test(source), message);
@@ -89,9 +89,13 @@ test("video IDs are a static allowlist for the default exercises", () => {
     const pairs = [...text.matchAll(/(?:^|[,\n])\s*([A-Za-z_$][\w$]*)\s*:\s*["']([A-Za-z0-9_-]{11})["']\s*(?=,|$)/g)];
     return { name, ids: new Map(pairs.map((pair) => [pair[1], pair[2]])) };
   });
-  const allowlist = maps.find(({ ids }) => defaultIds.every((id) => ids.has(id)));
-  assert.ok(allowlist, "one literal ID map covers every default exercise; custom/user data cannot add video IDs");
-  assert.equal(new Set(defaultIds.map((id) => allowlist.ids.get(id))).size, defaultIds.length, "each default exercise has its own valid 11-character video ID");
+  const allowlist = maps.find(({ name }) => name === "EXERCISE_VIDEO_IDS");
+  assert.ok(allowlist, "one literal ID map controls which default exercises can play a video");
+  const mapped = defaultIds.filter((id) => allowlist.ids.has(id));
+  assert.equal(mapped.length, defaultIds.length - 1, "all default exercises except the deliberately unlinked backpack RDL have a valid video ID");
+  assert.equal(allowlist.ids.has("sys_brdl_v1"), false, "the backpack RDL does not inherit a different movement's clip");
+  assert.equal(allowlist.ids.has("rdl"), true, "the legacy single-leg RDL retains its historical clip");
+  assert.equal(new Set(mapped.map((id) => allowlist.ids.get(id))).size, mapped.length, "each mapped default exercise has its own valid 11-character video ID");
 });
 
 test("only allowlisted clicks open playback; dialog close clears the iframe without saving", () => {

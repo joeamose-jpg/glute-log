@@ -303,7 +303,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   <button class="item-btn" type="button" id="m-export">Export backup</button>
   <button class="item-btn" type="button" id="m-import">Import backup</button>
   <button class="item-btn" type="button" id="m-refresh">Refresh app</button>
-  <p class="hint ver">Hermes glute log v2.0.1</p>
+  <p class="hint ver">Hermes glute log v2.0.2</p>
 </aside>
 <div class="rest" id="rest" hidden inert aria-hidden="true">
   <span class="label">Rest</span><span class="time" id="rest-time">01:15</span>
@@ -328,8 +328,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   // ---------- Plan data ----------
   var EXERCISE_VIDEO_IDS = {
     slgb: "4H5Lu4VPuGg", bss: "lG3MsPmEQQk", sq: "4zLylOqFZE4", pu: "7NUICnha_Hk",
-    slr: "3SolBuIBePU", plk: "QpOgJLqeo14", ht: "ohlNc55UoHo", rl: "GOZW0JTyXlA",
-    rdl: "YyEFwt2CjkA", row: "pOtlLJDEE2E", pike: "XckEEwa1BPI", db: "yd3ImJg0V4c"
+    slr: "3SolBuIBePU", plk: "QpOgJLqeo14", ht: "ohlNc55UoHo", rl: "GOZW0JTyXlA", rdl: "YyEFwt2CjkA",
+    row: "pOtlLJDEE2E", pike: "XckEEwa1BPI", db: "yd3ImJg0V4c"
   };
   var PLAN = {
     A: { name: "Workout A", focus: "Single-leg work + push", ex: [
@@ -343,17 +343,22 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     B: { name: "Workout B", focus: "Hip thrust + pull", ex: [
       { id: "ht", name: "Hip thrust, backpack on hips", sets: 3, lo: 10, hi: 15, side: false, unit: "reps", cue: "Upper back on the sofa, chin tucked, shins vertical at the top, hold 1 s." },
       { id: "rl", name: "Reverse lunge", sets: 3, lo: 8, hi: 12, side: true, unit: "reps", cue: "Step back, knee almost touches the floor, push through the front heel." },
-      { id: "rdl", name: "Single-leg Romanian deadlift", sets: 3, lo: 8, hi: 12, side: true, unit: "reps", cue: "Hips back, soft knee, flat back. Touch a wall for balance if needed." },
+      { id: "sys_brdl_v1", name: "Backpack Romanian deadlift", sets: 3, lo: 8, hi: 12, side: false, unit: "reps", cue: "Hold the backpack in front of you, soften your knees, push your hips back, keep a neutral spine and the pack close to your legs, then stand tall." },
       { id: "row", name: "Backpack bent-over row", sets: 3, lo: 10, hi: 15, side: false, unit: "reps", cue: "Hinge forward, pull to your hip, squeeze your shoulder blades. Pack the bag heavy from the first session, your back is stronger than your arms." },
       { id: "pike", name: "Pike press-up", sets: 3, lo: 6, hi: 10, side: false, unit: "reps", cue: "Hips high, head travels towards the floor between your hands." },
       { id: "db", name: "Dead bug", sets: 3, lo: 8, hi: 10, side: true, unit: "reps", cue: "Lower back stays on the floor. Move slowly." }
     ]}
   };
+  // Keep the former default exercise available to old custom routines and workout history.
+  // New Workout B uses a distinct ID because the old target counted reps per side.
+  var LEGACY_EXERCISES = [
+    { id: "rdl", name: "Single-leg Romanian deadlift", sets: 3, lo: 8, hi: 12, side: true, unit: "reps", cue: "Hips back, soft knee, flat back. Touch a wall for balance if needed." }
+  ];
   var VARIATION = {
     slgb: "Single-leg hip thrust with your back on the sofa", bss: "Deficit split squat with your front foot on a book",
     sq: "Box-assisted shrimp squat", pu: "Feet-elevated press-up", slr: "Side plank with a leg lift", plk: "Body-saw plank",
     ht: "Single-leg hip thrust with the backpack", rl: "Deficit reverse lunge, front foot on a book",
-    rdl: "Single-leg RDL standing on a book", row: "Single-arm backpack row", pike: "Feet-elevated pike press-up", db: "Dead bug holding a book overhead"
+    rdl: "Single-leg RDL standing on a book", sys_brdl_v1: "Romanian deadlift with a heavier backpack", row: "Single-arm backpack row", pike: "Feet-elevated pike press-up", db: "Dead bug holding a book overhead"
   };
   var STAGE_NAME = ["", "Build reps", "Slow tempo", "Add load", "Harder move"];
 
@@ -633,6 +638,31 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var id; do { id = prefix + Date.now() + Math.random().toString(36).slice(2, 8); }
     while (collection.some(function (x) { return String(x.id) === id; })); return id;
   }
+  function migrateReservedExerciseCollision(state) {
+    var reservedId = "sys_brdl_v1", library = Array.isArray(state.exerciseLibrary) ? state.exerciseLibrary : [];
+    var collisions = library.filter(function (exercise) { return exercise && exercise.id === reservedId; });
+    if (!collisions.length) return false;
+    var occupied = [];
+    function reserve(id) { if (typeof id === "string") occupied.push({ id: id }); }
+    library.forEach(function (exercise) { reserve(exercise && exercise.id); });
+    (state.sessions || []).forEach(function (session) { (session.ex || []).forEach(function (exercise) { reserve(exercise && exercise.id); }); });
+    Object.keys(state.drafts || {}).forEach(function (type) { Object.keys((state.drafts[type] && state.drafts[type].ex) || {}).forEach(reserve); });
+    (state.routines || []).forEach(function (routine) { (routine.items || []).forEach(function (item) { reserve(item && item.exerciseId); }); });
+    collisions.forEach(function (exercise) {
+      var oldId = exercise.id, nextId = newRecordId("e", occupied);
+      occupied.push({ id: nextId }); exercise.id = nextId;
+      (state.routines || []).forEach(function (routine) { (routine.items || []).forEach(function (item) { if (item && item.exerciseId === oldId) item.exerciseId = nextId; }); });
+      // This ID was not built in before this release; matching rows are custom history.
+      (state.sessions || []).forEach(function (session) { (session.ex || []).forEach(function (item) { if (item && item.id === oldId) item.id = nextId; }); });
+      Object.keys(state.drafts || {}).forEach(function (type) {
+        var draft = state.drafts[type]; if (!draft || !draft.ex || !Object.prototype.hasOwnProperty.call(draft.ex, oldId)) return;
+        var oldSets = draft.ex[oldId];
+        draft.ex[nextId] = Object.prototype.hasOwnProperty.call(draft.ex, nextId) ? draft.ex[nextId].concat(oldSets) : oldSets;
+        delete draft.ex[oldId];
+      });
+    });
+    return true;
+  }
   function r0(n) { return Math.round(n); }
   function r1(n) { return Math.round(n * 10) / 10; }
   function avg(a) { return a.length ? a.reduce(function (x, y) { return x + y; }, 0) / a.length : null; }
@@ -728,13 +758,15 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       S.settings = Object.assign(b.settings, p.settings || {});
       S.settings.ha = Object.assign(blank().settings.ha, (p.settings || {}).ha || {});
       S.build = Object.assign(blank().build, p.build || {});
+      var exerciseCollisionMigrated = migrateReservedExerciseCollision(S);
       var seenExerciseIds = Object.create(null);
       S.exerciseLibrary = (Array.isArray(p.exerciseLibrary) ? p.exerciseLibrary : []).map(WorkoutLibrary.normalizeExercise).filter(function (e) { if (!e || seenExerciseIds[e.id]) return false; seenExerciseIds[e.id] = true; return true; });
       var loadedCatalog = allExercises();
       S.routines = (Array.isArray(p.routines) ? p.routines : []).map(function (r) { return WorkoutLibrary.normalizeRoutine(r, loadedCatalog); }).filter(Boolean);
       if (p.protein && !p.intake) { S.intake = { date: p.protein.date, entries: (p.protein.items || []).map(function (i) { return { n: i.n, k: 0, p: i.g, c: 0, f: 0 }; }) }; }
       sortHistory();
-      if (migrateFuelState(S) && allowWrites) { var migrated = JSON.stringify(S); if (localStorage.getItem(STORE_KEY) !== lastSeenStoredRaw) { saveFailed = true; setLocalSaveStatus("Saved data changed in another tab. Nothing was overwritten; keep this page open and export your changes before reloading.", true); return; } var migrationWrite = safeStorageWrite(localStorage, STORE_KEY, migrated); if (!migrationWrite.ok) { saveFailed = true; setLocalSaveStatus(localStorageErrorText(migrationWrite.error), true); return; } lastSeenStoredRaw = migrated; }
+      var fuelStateMigrated = migrateFuelState(S);
+      if ((exerciseCollisionMigrated || fuelStateMigrated) && allowWrites) { var migrated = JSON.stringify(S); if (localStorage.getItem(STORE_KEY) !== lastSeenStoredRaw) { saveFailed = true; setLocalSaveStatus("Saved data changed in another tab. Nothing was overwritten; keep this page open and export your changes before reloading.", true); return; } var migrationWrite = safeStorageWrite(localStorage, STORE_KEY, migrated); if (!migrationWrite.ok) { saveFailed = true; setLocalSaveStatus(localStorageErrorText(migrationWrite.error), true); return; } lastSeenStoredRaw = migrated; }
       setLastSaveMessage(S.savedAt);
     } catch (e) { localReadFailed = true; setLocalSaveStatus("Could not read saved app data. It has not been overwritten; export or restore data before refreshing.", true); }
   }
@@ -768,7 +800,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
   function kgToStLb(kg) { var lb = kg * 2.20462, st = Math.floor(lb / 14), r = Math.round(lb - st * 14); if (r === 14) { st++; r = 0; } return st + " st " + r + " lb"; }
   function curKg() { var w = latestRecord(S.weights); return w ? w.kg : 51; }
-  function allExercises() { return PLAN.A.ex.concat(PLAN.B.ex, S.exerciseLibrary || []); }
+  function allExercises() { return PLAN.A.ex.concat(PLAN.B.ex, LEGACY_EXERCISES, S.exerciseLibrary || []); }
   function planEx(id) { var out = null; allExercises().forEach(function (e) { if (e.id === id) out = e; }); return out; }
   function routineById(id) { return (S.routines || []).filter(function (r) { return r.id === id; })[0] || null; }
   function routineAlternatives(e) { return WorkoutLibrary.alternatives(e, allExercises()); }
@@ -796,6 +828,18 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       S.drafts[type] = d;
     }
     return d;
+  }
+  function planForDraft(type, draft) {
+    // If a draft from the previous build is in progress, keep its per-side RDL rows
+    // on that draft until it is logged. Do not reinterpret them as total repetitions.
+    if (type === "B" && draft && draft.date === today() && draft.ex && Object.prototype.hasOwnProperty.call(draft.ex, "rdl")) {
+      var hasBilateralRdl = Object.prototype.hasOwnProperty.call(draft.ex, "sys_brdl_v1");
+      var exercises = PLAN.B.ex.map(function (e) { return e.id === "sys_brdl_v1" && !hasBilateralRdl ? LEGACY_EXERCISES[0] : e; });
+      // A draft that contains both IDs keeps both movements and all of each one's entries.
+      if (hasBilateralRdl) { var bilateralIndex = exercises.findIndex(function (e) { return e.id === "sys_brdl_v1"; }); exercises.splice(bilateralIndex + 1, 0, LEGACY_EXERCISES[0]); }
+      return { name: PLAN.B.name, focus: PLAN.B.focus, ex: exercises };
+    }
+    return PLAN[type];
   }
 
   function stageOf(e) {
@@ -1455,7 +1499,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
 
   function viewToday() {
     var nt = nextType(); if (!viewType) viewType = nt;
-    var type = viewType, plan = PLAN[type], d = draftFor(type), sl = S.sleep[today()];
+    var type = viewType, d = draftFor(type), plan = planForDraft(type, d), sl = S.sleep[today()];
     var h = statsHtml() + '<div class="pad">';
     h += '<div class="banner"><span class="tag">Next</span><p>' + esc(bannerText()) + '</p></div>';
     var sb = [[4.5, "<5"], [5, "5"], [6, "6"], [7, "7"], [8, "8"], [9, "9+"]].map(function (x) { return '<button type="button" data-sleep="' + x[0] + '" aria-pressed="' + (sl === x[0]) + '">' + x[1] + '</button>'; }).join("");
@@ -2242,7 +2286,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   }
   function finishSession() {
     var type = viewType, d = draftFor(type), exs = [];
-    PLAN[type].ex.forEach(function (e) {
+    planForDraft(type, d).ex.forEach(function (e) {
       var sets = d.ex[e.id].filter(function (s) { return s.done && num(s.reps); }).map(function (s) { return { reps: Math.round(num(s.reps)), load: num(s.load) || 0 }; });
       if (sets.length) exs.push({ id: e.id, name: e.name, unit: e.unit, sets: sets });
     });
@@ -2282,9 +2326,9 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var arr = function (key) { if (data[key] !== undefined && (!Array.isArray(data[key]) || data[key].length > 10000)) throw new Error("Invalid " + key + " in backup."); };
     arr("weights"); arr("measurements"); arr("meals"); arr("customIng"); arr("exerciseLibrary"); arr("routines");
     if ((data.exerciseLibrary || []).length > 500 || (data.routines || []).length > 200) throw new Error("Workout library in backup is too large.");
-    var customIds = Object.create(null), defaultIds = ["slgb", "bss", "sq", "pu", "slr", "plk", "ht", "rl", "rdl", "row", "pike", "db"];
+    var customIds = Object.create(null), defaultIds = ["slgb", "bss", "sq", "pu", "slr", "plk", "ht", "rl", "rdl", "sys_brdl_v1", "row", "pike", "db"];
     (data.exerciseLibrary || []).forEach(function (e) {
-      if (!isRecord(e) || !validBackupId(e.id) || customIds[e.id] || defaultIds.indexOf(e.id) >= 0 || typeof e.name !== "string" || !e.name.trim() || e.name.length > 80 || typeof e.cue !== "string" || e.cue.length > 240 || (e.unit !== "reps" && e.unit !== "sec") || typeof e.side !== "boolean" || ["glute_bridge", "single_leg_knee", "squat", "hinge", "push", "pull", "core", "abduction", "other"].indexOf(e.category) < 0) throw new Error("A custom exercise in this backup is invalid.");
+      if (!isRecord(e) || !validBackupId(e.id) || customIds[e.id] || (defaultIds.indexOf(e.id) >= 0 && e.id !== "sys_brdl_v1") || typeof e.name !== "string" || !e.name.trim() || e.name.length > 80 || typeof e.cue !== "string" || e.cue.length > 240 || (e.unit !== "reps" && e.unit !== "sec") || typeof e.side !== "boolean" || ["glute_bridge", "single_leg_knee", "squat", "hinge", "push", "pull", "core", "abduction", "other"].indexOf(e.category) < 0) throw new Error("A custom exercise in this backup is invalid.");
       backupNumber(e.sets, 1, 10, "exercise sets"); backupNumber(e.lo, 1, 1000, "exercise lower target"); backupNumber(e.hi, e.lo, 1000, "exercise upper target");
       if (Math.floor(e.sets) !== e.sets || Math.floor(e.lo) !== e.lo || Math.floor(e.hi) !== e.hi || typeof e.videoUrl !== "string" || WorkoutLibrary.safeVideoUrl(e.videoUrl) !== e.videoUrl) throw new Error("A custom exercise target or video link in this backup is invalid.");
       customIds[e.id] = true;
@@ -2391,6 +2435,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var sourceBuild = data.build || {};
     ["name", "servings", "lines", "editId"].forEach(function (k) { if (sourceBuild[k] !== undefined) out.build[k] = JSON.parse(JSON.stringify(sourceBuild[k])); });
     // Apply the same non-destructive legacy intake migration to imports as to local startup.
+    migrateReservedExerciseCollision(out);
     migrateFuelState(out);
     return out;
   }

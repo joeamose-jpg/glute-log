@@ -1,7 +1,7 @@
 /* Static app-shell cache only: never cache API calls, external searches, HA data, or user responses. */
 'use strict';
 var CACHE_PREFIX = 'hermes-glute-shell-';
-var CACHE_NAME = CACHE_PREFIX + '2.0.1';
+var CACHE_NAME = CACHE_PREFIX + '2.0.2';
 var APP_FILES = [
   './index.html',
   './manifest.json',
