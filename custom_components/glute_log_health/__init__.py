@@ -123,9 +123,12 @@ class SummaryManager:
             if current is not None:
                 if incoming["source_id"] != current["source_id"]:
                     raise SummaryConflictError("source_conflict")
-                # A deployed v1 client has no food_log field. Never let it erase
-                # itemized v2 data with an otherwise newer full-snapshot update.
-                if "food_log" in current["data"] and "food_log" not in incoming["data"]:
+                # Older senders are full snapshots; never let one erase fields
+                # introduced by a newer accepted schema, even with a newer timestamp.
+                def schema_level(summary: dict[str, Any]) -> int:
+                    data = summary["data"]
+                    return 3 if "full_health" in data else 2 if "food_log" in data else 1
+                if schema_level(incoming) < schema_level(current):
                     raise SummaryConflictError("schema_downgrade")
                 old_time = datetime.fromisoformat(current["updated_at"])
                 new_time = datetime.fromisoformat(incoming["updated_at"])
@@ -176,7 +179,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         "data": {**stored["data"], "sleep_date": None},
                     }
                 stored_data = stored.get("data")
-                stored_version = 2 if isinstance(stored_data, dict) and "food_log" in stored_data else 1
+                stored_version = (3 if isinstance(stored_data, dict) and "full_health" in stored_data else
+                                  2 if isinstance(stored_data, dict) and "food_log" in stored_data else 1)
                 if set(stored) != {"source_id", "updated_at", "data"}:
                     raise SummaryValidationError("Stored summary is invalid")
                 stored = validate_summary({

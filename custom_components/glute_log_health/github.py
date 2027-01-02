@@ -7,6 +7,8 @@ from typing import Any
 
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .validation import MAX_DOCUMENT_BYTES
+
 GITHUB_OWNER = "joeamose-jpg"
 GITHUB_REPOSITORY = "glute-log-checkins"
 GITHUB_API = "https://api.github.com"
@@ -65,7 +67,7 @@ class GitHubSummaryPublisher:
     async def async_publish(self, summary: dict[str, Any], published_at: str) -> None:
         # This is the exact, validated allow-list accepted by the receiver, plus minimal metadata.
         document = {
-            "schema_version": 2 if "food_log" in summary["data"] else 1,
+            "schema_version": 3 if "full_health" in summary["data"] else 2 if "food_log" in summary["data"] else 1,
             "published_at": published_at,
             "summary": {
                 "source_id": summary["source_id"],
@@ -73,9 +75,10 @@ class GitHubSummaryPublisher:
                 "data": dict(summary["data"]),
             },
         }
-        content = base64.b64encode(
-            json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-        ).decode("ascii")
+        serialized = json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        if len(serialized) > MAX_DOCUMENT_BYTES:
+            raise GitHubPublishError("document_too_large")
+        content = base64.b64encode(serialized).decode("ascii")
         session = async_get_clientsession(self.hass)
         headers = _headers(self._token)
 
