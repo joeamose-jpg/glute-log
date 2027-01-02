@@ -274,6 +274,12 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     .exercise-video-heading h2 { font-size: 14px; letter-spacing: .04em; }
     .exercise-video-links { gap: 4px 14px; }
   }
+/* Compact mobile Fuel sections */
+.fuel-sections{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin:12px 0;position:sticky;top:0;z-index:4;padding:6px 0;background:var(--bg)}
+.fuel-sections button{min-height:44px;padding:8px 5px;border:1px solid var(--line);border-radius:10px;color:var(--fg);background:var(--panel);font:600 12px/1.2 var(--font-mono);touch-action:manipulation}
+.fuel-sections button[aria-selected=true]{color:var(--bg);background:var(--accent);border-color:var(--accent)}.fuel-sections button:focus-visible,.fuel-meal-controls input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.fuel-section[hidden]{display:none!important}.fuel-section .panel{margin-top:10px}.fuel-history{margin:10px 0}.fuel-history summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:var(--accent)}.fuel-meal-controls{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.fuel-meal-controls select{width:auto;min-width:76px}
+@media(max-width:420px){.fuel-sections button{font-size:11px}}
 </style>
 </head>
 <body>
@@ -303,7 +309,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   <button class="item-btn" type="button" id="m-export">Export backup</button>
   <button class="item-btn" type="button" id="m-import">Import backup</button>
   <button class="item-btn" type="button" id="m-refresh">Refresh app</button>
-  <p class="hint ver">Hermes glute log v2.0.2</p>
+  <p class="hint ver">Hermes glute log v2.0.3</p>
 </aside>
 <div class="rest" id="rest" hidden inert aria-hidden="true">
   <span class="label">Rest</span><span class="time" id="rest-time">01:15</span>
@@ -610,6 +616,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   var summaryInFlight = false, summaryPending = null, summaryActiveJson = null, summaryLastJson = null, summaryLastUpdatedMs = 0, summaryDayKey = null, summaryAbortController = null;
   // Lookup values are transient; nothing persists until explicit logging or local ingredient save.
   var fuelDraft = null;
+  var fuelMealPortions = Object.create(null), fuelSection = "log";
   var cofidLookup = { query: "", items: [], status: "" };
   var packagedLookup = { query: "", items: [], status: "", busy: false };
   var packagedSearchId = 0, packagedSearchController = null, packagedSearchTimeout = null, packagedSearchLastAt = 0;
@@ -677,6 +684,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (!/^(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(s)) return null;
     var n = Number(s.replace(",", ".")); return isFinite(n) && n >= 0 && n <= 100000 ? n : null;
   }
+  function fuelMacroInputValid(v) { var raw = String(v == null ? "" : v).trim(); return raw === "" || fuelMacro(raw) !== null; }
   function legacyFuelEntries(raw) {
     if (!Array.isArray(raw)) return [];
     return raw.map(function (e) {
@@ -1345,6 +1353,30 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     var nutrition = mealNutritionForLog(lines, servings);
     return nutrition ? macText(nutrition) : '<span class="warn">Nutrition unavailable: a referenced ingredient is missing or invalid. Restore it or remove the broken line before logging.</span>';
   }
+  function scaleFuelNutrition(nutrition, multiplier) {
+    multiplier = Number(multiplier);
+    if (!nutrition || !isFinite(multiplier) || multiplier < 0.25 || multiplier > 20) return null;
+    var out = {}, unknown = Array.isArray(nutrition.unknown) ? nutrition.unknown.slice() : [];
+    ["k", "p", "c", "f"].forEach(function (key) { var v = nutrition[key]; if (unknown.indexOf(key) >= 0 || v === null || v === undefined || v === "" || !isFinite(Number(v)) || Number(v) < 0) { if (unknown.indexOf(key) < 0) unknown.push(key); out[key] = null; } else out[key] = Number(v) * multiplier; });
+    if (unknown.length) out.unknown = unknown;
+    if (nutrition.source !== undefined) out.source = nutrition.source;
+    return out;
+  }
+  function fuelMealPortionState(id) { return fuelMealPortions[id] || (fuelMealPortions[id] = { base: "1", amount: "1", unit: "whole recipe" }); }
+  function fuelMealSelection(meal, state) {
+    state = state || fuelMealPortionState(meal.id);
+    var base = Number(state.base), amount = Number(state.amount), unit = String(state.unit || "whole recipe").trim().slice(0, 16) || "whole recipe";
+    if (!isFinite(base) || !isFinite(amount) || base < .25 || base > 40 || amount < .25 || amount > 40 || amount/base < .25 || amount/base > 20) return {valid:false,reason:"Use amounts from 0.25 to 40; today’s amount must be 0.25×–20× the original."};
+    var perServe = mealNutritionForLog(meal.lines, meal.servings);
+    if (!perServe) return {valid:false,reason:"Nutrition unavailable: restore or repair this meal’s ingredients before logging."};
+    // The user's base/amount refers to the whole saved recipe, never one serving.
+    var original = scaleFuelNutrition(perServe, Math.max(1, Number(meal.servings) || 1));
+    var nutrition = scaleFuelNutrition(original, amount/base);
+    return nutrition ? {valid:true,nutrition:nutrition,label:meal.name + " · " + amount + " " + unit} : {valid:false,reason:"Nutrition unavailable for this amount."};
+  }
+  function fuelNutritionPreview(selection) { return !selection || !selection.valid ? '<span class="warn">' + esc(selection && selection.reason || "Nutrition unavailable") + '</span>' : macText(selection.nutrition); }
+  function fuelMealLogPayload(meal, state) { var selection = fuelMealSelection(meal, state); return selection && selection.valid ? {name:selection.label, nutrition:selection.nutrition} : null; }
+  function setFuelSection(name) { if (["log", "find", "progress"].indexOf(name) < 0) return false; fuelSection = name; return true; }
   function perServing(t, n) { if (!t) return null; n = Math.max(1, n || 1); return { k: t.k / n, p: t.p / n, c: t.c / n, f: t.f / n }; }
   function fuelEntriesFor(d) {
     var rec = S.fuelDays && S.fuelDays[d];
@@ -2230,14 +2262,11 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       '<label class="label" for="fuel-date">Date (today or earlier)</label><input id="fuel-date" type="date" max="' + today() + '" value="' + esc(d) + '">' + decision + reconcileNote +
       '<div><div class="row" style="justify-content:space-between"><span class="label">Itemized calories</span><span class="mac">' + (unknownK ? 'Incomplete · values not recorded' : r0(t.k) + ' of ' + kT) + '</span></div>' + (unknownK ? '<p class="hint">Target progress unavailable until calories are recorded for every item.</p>' : '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + kT + '" aria-valuenow="' + r0(t.k) + '"><span style="width:' + pk + '%"></span></div>') + '</div>' +
       '<div><div class="row" style="justify-content:space-between"><span class="label">Itemized protein</span><span class="mac">' + (unknownP ? 'Incomplete · values not recorded' : r0(t.p) + ' of ' + pT + ' g') + '</span></div>' + (unknownP ? '<p class="hint">Target progress unavailable until protein is recorded for every item.</p>' : '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + pT + '" aria-valuenow="' + r0(t.p) + '"><span style="width:' + pp + '%"></span></div>') + '</div>' +
-      '<p class="mac">Carbs ' + (unknownC ? 'incomplete · values not recorded' : r0(t.c) + ' g') + ' · Fat ' + (unknownF ? 'incomplete · values not recorded' : r0(t.f) + ' g') + '</p>' + (nutritionIncomplete ? '<p class="hint">One or more recorded food nutrients are unknown. These totals are withheld wherever incomplete.</p>' : '') + itemRows + '<div class="label">Add food to ' + esc(fmtDate(d)) + '</div><p class="hint">Unknown nutrients may be left blank; they stay marked unknown, not zero.</p>' + form +
+      '<p class="mac">Carbs ' + (unknownC ? 'incomplete · values not recorded' : r0(t.c) + ' g') + ' · Fat ' + (unknownF ? 'incomplete · values not recorded' : r0(t.f) + ' g') + '</p>' + (nutritionIncomplete ? '<p class="hint">One or more recorded food nutrients are unknown. These totals are withheld wherever incomplete.</p>' : '') + '<details class="fuel-history"><summary>Logged foods (' + ent.length + ')</summary>' + itemRows + '</details><div class="label">Add food to ' + esc(fmtDate(d)) + '</div><p class="hint">Unknown nutrients may be left blank; they stay marked unknown, not zero.</p>' + form +
       '<div class="record-tools"><button class="btn small" type="button" id="fuel-copy-yesterday">Copy yesterday’s foods</button></div><p class="hint">Copies yesterday’s itemized entries without replacing this date. Repeated taps skip entries already copied from that date. Review copied values and any unknown nutrients.</p>' +
       '<p class="hint">Itemized entries are date-specific. Navigation does not reset or rewrite saved entries.</p><p class="hint">Targets are editable starting estimates. Missing days are not treated as zero.</p>');
-    h += panel("trend", "Weekly nutrition trend", "", fuelWeeklyTrendHtml());
-    h += panel("heart", "Vegetarian meal ideas", "", vegetarianIdeasHtml());
+    h += '<div class="fuel-sections" role="tablist" aria-label="Fuel tools"><button type="button" role="tab" id="fuel-tab-log" aria-controls="fuel-section-log" aria-selected="true" data-fuel-section="log">Quick log</button><button type="button" role="tab" id="fuel-tab-find" aria-controls="fuel-section-find" aria-selected="false" data-fuel-section="find" tabindex="-1">Find food</button><button type="button" role="tab" id="fuel-tab-progress" aria-controls="fuel-section-progress" aria-selected="false" data-fuel-section="progress" tabindex="-1">Progress</button></div><section class="fuel-section" id="fuel-section-log" role="tabpanel" aria-labelledby="fuel-tab-log">';
     h += panel("bolt", "Quick portions", "", quickFoodsHtml());
-    h += panel("search", "Packaged food lookup", "", packagedLookupHtml());
-    h += panel("search", "UK ingredient database · CoFID 2021", "", cofidLookupHtml());
     var favouriteMeals = S.meals.filter(function (m) { return m.favorite === true; });
     h += panel("star", "Favourite meals · one-tap log", "", favouriteMeals.length ? '<div class="list">' + favouriteMeals.map(function (m) {
       var broken = !sumLines(m.lines);
@@ -2245,7 +2274,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     }).join("") + '</div>' : '<p class="empty">Mark any saved meal as a favourite below for one-tap logging.</p>');
     h += panel("list", "Saved meals and mixes", "", S.meals.length ? '<div class="list">' + S.meals.map(function (m) {
       var broken = !sumLines(m.lines);
-      return '<div class="item" style="flex-wrap:wrap"><div class="main"><b>' + esc(m.name) + '</b><div class="meta">Per serving: ' + mealNutritionText(m.lines, m.servings) + '</div></div><div class="row" style="gap:6px"><button class="btn small" type="button" data-mfav="' + esc(m.id) + '" aria-pressed="' + (m.favorite === true) + '">' + (m.favorite === true ? '★ Favourite' : '☆ Make favourite') + '</button><button class="btn small" type="button" data-mlog="' + esc(m.id) + '"' + (broken ? ' disabled title="Restore or remove the missing ingredient first"' : '') + '>Log</button><button class="btn small" type="button" data-medit="' + esc(m.id) + '">Edit</button><button class="btn small" type="button" data-mdel="' + esc(m.id) + '" aria-label="Remove ' + esc(m.name) + '">×</button></div></div>'; }).join("") + '</div>'
+      var portionState = fuelMealPortionState(m.id), selection = fuelMealSelection(m, portionState);
+      return '<div class="item" style="flex-wrap:wrap"><div class="main"><b>' + esc(m.name) + '</b><div class="meta">Saved recipe per serving: ' + mealNutritionText(m.lines, m.servings) + '</div><div class="meta" data-mportion-preview="' + esc(m.id) + '" role="status" aria-live="polite">Selected total: ' + fuelNutritionPreview(selection) + '</div></div><div class="meta">Set a base quantity for the whole saved recipe, then the amount eaten; all saved servings are included. Example: 2 slices as the base, then 3 slices today.</div><div class="fuel-meal-controls"><label class="field">Base amount for whole recipe<input type="number" min="0.25" max="40" step="0.25" data-mbase="' + esc(m.id) + '" value="' + esc(portionState.base) + '" aria-label="Base amount for whole recipe for ' + esc(m.name) + '"></label><label class="field">Whole-recipe amount today<input type="number" min="0.25" max="40" step="0.25" data-mamount="' + esc(m.id) + '" value="' + esc(portionState.amount) + '" aria-label="Whole-recipe amount today for ' + esc(m.name) + '"></label><label class="field">Unit<input type="text" maxlength="16" data-munit="' + esc(m.id) + '" value="' + esc(portionState.unit) + '" aria-label="Amount unit for ' + esc(m.name) + '"></label><button class="btn small" type="button" data-mfav="' + esc(m.id) + '" aria-pressed="' + (m.favorite === true) + '">' + (m.favorite === true ? '★ Favourite' : '☆ Make favourite') + '</button><button class="btn small primary" type="button" data-mlog="' + esc(m.id) + '"' + (broken ? ' disabled title="Restore or remove the missing ingredient first"' : '') + '>Log</button><button class="btn small" type="button" data-medit="' + esc(m.id) + '">Edit</button><button class="btn small" type="button" data-mdel="' + esc(m.id) + '" aria-label="Remove ' + esc(m.name) + '">×</button></div></div>'; }).join("") + '</div>'
       : '<p class="empty">No saved meals yet. Build one below and press Save meal.</p>');
     var opts = allIng().map(function (g) { return '<option value="' + esc(g.id) + '">' + esc(g.name) + '</option>'; }).join("");
     var lines = b.lines.length ? '<div class="list">' + b.lines.map(function (l, i) {
@@ -2265,6 +2295,13 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       '<div class="label">Add your own (per 100 g)</div><span class="field"><input id="i-name" type="text" placeholder="Name" aria-label="Ingredient name"></span>' +
       '<div class="two">' + field("i-k", "kcal", "KCAL") + field("i-p", "Protein", "P") + field("i-c", "Carbs", "C") + field("i-f", "Fat", "F") + '</div><button class="btn small" type="button" id="i-add">Add ingredient</button></div></details>';
     h += '<details><summary>Targets</summary><div><div class="two"><div><div class="label" style="margin-bottom:6px">Calories</div>' + field("t-kcal", String(tKcal()), "KCAL", 'inputmode="numeric"') + '</div><div><div class="label" style="margin-bottom:6px">Protein</div>' + field("t-prot", String(tProt()), "G", 'inputmode="numeric"') + '</div></div><p class="hint">Starting estimate from ' + esc(targetBasis()) + ': roughly 30–35 kcal/kg for maintenance plus about 200–300 kcal for gradual gain (estimated range ' + estimatedKcalRange().low + '–' + estimatedKcalRange().high + ' kcal/day). Protein defaults to 1.8 g/kg within a general 1.6–2.0 g/kg range. This does not account for height, age, measured activity or health conditions; adjust against several weeks of trends and seek qualified advice for individual needs. Clear a field to return to its estimate.</p></div></details>';
+    h += '</section><section class="fuel-section" id="fuel-section-find" role="tabpanel" aria-labelledby="fuel-tab-find" hidden>';
+    h += panel("search", "Packaged food lookup", "", packagedLookupHtml());
+    h += panel("search", "UK ingredient database · CoFID 2021", "", cofidLookupHtml());
+    h += '</section><section class="fuel-section" id="fuel-section-progress" role="tabpanel" aria-labelledby="fuel-tab-progress" hidden>';
+    h += panel("trend", "Weekly nutrition trend", "", fuelWeeklyTrendHtml());
+    h += panel("heart", "Vegetarian meal ideas", "", vegetarianIdeasHtml());
+    h += '</section>';
     return h + '</div>';
   }
 
@@ -2273,6 +2310,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (barcodeScanner && barcodeScanner.active) stopBarcodeScanner("Camera scan stopped because the view was refreshed. Enter the barcode digits manually or tap Scan barcode to try again.");
     var v = document.getElementById("view");
     v.innerHTML = tab === "today" ? viewToday() : tab === "plan" ? viewPlan() : tab === "week" ? viewWeek() : tab === "log" ? viewLog() : viewFuel();
+    if (tab === "fuel") Array.prototype.forEach.call(document.querySelectorAll("[data-fuel-section]"), function (btn) { var on = btn.dataset.fuelSection === fuelSection; btn.setAttribute("aria-selected", on ? "true" : "false"); btn.tabIndex = on ? 0 : -1; var pane = document.getElementById("fuel-section-" + btn.dataset.fuelSection); if (pane) pane.hidden = !on; });
     Array.prototype.forEach.call(document.querySelectorAll("#tabs button"), function (b) { if (b.dataset.tab === tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
     document.getElementById("today-label").textContent = fmtDate(today());
     var tg = document.getElementById("t-kcal"); if (tg) { tg.value = S.settings.kcal || ""; document.getElementById("t-prot").value = S.settings.protein || ""; }
@@ -2608,11 +2646,20 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
 
   var view = document.getElementById("view");
   view.addEventListener("keydown", function (e) {
+    var currentFuelTab = e.target.closest && e.target.closest("[data-fuel-section]");
+    if (currentFuelTab && ["ArrowLeft", "ArrowRight", "Home", "End"].indexOf(e.key) >= 0) {
+      e.preventDefault(); var fuelTabs = Array.prototype.slice.call(document.querySelectorAll("[data-fuel-section]")), at = fuelTabs.indexOf(currentFuelTab);
+      at = e.key === "Home" ? 0 : e.key === "End" ? fuelTabs.length - 1 : (at + (e.key === "ArrowRight" ? 1 : fuelTabs.length - 1)) % fuelTabs.length;
+      fuelTabs[at].click(); fuelTabs[at].focus();
+    }
     if (e.key === "Enter" && e.target && e.target.id === "cofid-search-query") { e.preventDefault(); searchCoFID(); }
     if (e.key === "Enter" && e.target && e.target.id === "packaged-search-query") { e.preventDefault(); searchPackaged(); }
   });
   view.addEventListener("input", function (e) {
     var inp = e.target, row = inp.closest(".set"), id = inp.id;
+    if (/^fuel-(name|k|p|c|f)$/.test(id)) { var fuelKey = id.slice(5); fuelDraft = fuelDraft || {}; fuelDraft[fuelKey] = inp.value; return; }
+    if (id === "packaged-search-query") { packagedLookup.query = inp.value; return; }
+    if (id === "cofid-search-query") { cofidLookup.query = inp.value; return; }
     if (row && inp.dataset.f) { draftFor(viewType).ex[row.dataset.ex][+row.dataset.i][inp.dataset.f] = inp.value; save(); return; }
     if (inp.dataset.wex !== undefined && inp.dataset.wfield) { workoutDraft.ex[+inp.dataset.wex].sets[+inp.dataset.wset][inp.dataset.wfield] = inp.value; return; }
     if (inp.dataset.routineIndex !== undefined && inp.dataset.routineField && routineDraft) { routineDraft.items[+inp.dataset.routineIndex][inp.dataset.routineField] = inp.value; return; }
@@ -2629,6 +2676,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   });
   view.addEventListener("change", function (e) {
     var t = e.target, h = S.settings.ha;
+    var portionField = t.closest("[data-mbase], [data-mamount], [data-munit]");
+    if (portionField) { var mealKey = portionField.dataset.mbase || portionField.dataset.mamount || portionField.dataset.munit, state = fuelMealPortionState(mealKey); if (portionField.dataset.mbase) state.base = portionField.value; if (portionField.dataset.mamount) state.amount = portionField.value; if (portionField.dataset.munit) state.unit = portionField.value.slice(0,16); var preview = null; Array.prototype.forEach.call(document.querySelectorAll("[data-mportion-preview]"), function (n) { if (n.dataset.mportionPreview === mealKey) preview = n; }); var selectedMeal = S.meals.filter(function (m) { return m.id === mealKey; })[0]; if (preview && selectedMeal) preview.innerHTML = "Selected total: " + fuelNutritionPreview(fuelMealSelection(selectedMeal, state)); return; }
     if (t.id === "backup-reminder") { try { localStorage.setItem(BACKUP_REMINDER_KEY, t.checked ? "1" : "0"); toast(t.checked ? "Optional backup reminder enabled" : "Backup reminder off"); } catch (e) { t.checked = false; toast("Could not save reminder preference"); } return; }
     if (t.id === "fuel-date") {
       if (!validFuelDate(t.value, true)) { toast("Choose a real date no later than today"); render(); return; }
@@ -2697,6 +2746,15 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
   });
   view.addEventListener("click", function (e) {
     var t = e.target;
+    var sectionTab = t.closest("[data-fuel-section]");
+    if (sectionTab) {
+      var sectionName = sectionTab.dataset.fuelSection;
+      setFuelSection(sectionName);
+      if (sectionName !== "find" && barcodeScanner && barcodeScanner.active) stopBarcodeScanner("Camera scan stopped because you left Find food.");
+      Array.prototype.forEach.call(document.querySelectorAll("[data-fuel-section]"), function (button) { var active = button === sectionTab; button.setAttribute("aria-selected", active ? "true" : "false"); button.tabIndex = active ? 0 : -1; });
+      Array.prototype.forEach.call(document.querySelectorAll(".fuel-section"), function (section) { section.hidden = section.id !== "fuel-section-" + sectionName; });
+      return;
+    }
     var videoTrigger = t.closest("[data-exercise-video]");
     if (videoTrigger) { var selectedVideoExercise = planEx(videoTrigger.dataset.exerciseVideo); if (selectedVideoExercise) openExerciseVideo(selectedVideoExercise.id, selectedVideoExercise.name); return; }
     var progressNav = t.closest("[data-progress-month]");
@@ -2752,8 +2810,8 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       toast(copiedCount ? "Copied " + copiedCount + " food entries" : "Those foods were already copied"); render(); return;
     }
     if (t.closest("#fuel-add")) {
-      var nmFuel = document.getElementById("fuel-name").value.trim(), valsFuel = ["fuel-k", "fuel-p", "fuel-c", "fuel-f"].map(function (id) { return fuelMacro(document.getElementById(id).value); });
-      if (!nmFuel || nmFuel.length > 80 || valsFuel.some(function (v) { return v !== null && v < 0; })) { toast("Enter a food name and valid non-negative macros; leave unknown values blank"); return; }
+      var nmFuel = document.getElementById("fuel-name").value.trim(), rawFuel = ["fuel-k", "fuel-p", "fuel-c", "fuel-f"].map(function (id) { return document.getElementById(id).value; }), valsFuel = rawFuel.map(fuelMacro);
+      if (!nmFuel || nmFuel.length > 80 || rawFuel.some(function (v) { return !fuelMacroInputValid(v); })) { toast("Enter a food name and valid non-negative macros; leave unknown values blank"); return; }
       if (!logEntry(nmFuel, { k: valsFuel[0], p: valsFuel[1], c: valsFuel[2], f: valsFuel[3] }, fuelDate, fuelDraft && fuelDraft.source ? fuelDraft.source : 'Manual entry · values entered by user')) { toast("Choose how to reconcile the saved daily total first"); return; }
       fuelEditId = null; fuelDraft = null; toast("Food saved for " + fmtDate(fuelDate)); render(); return;
     }
@@ -2764,9 +2822,10 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (saveFuel) {
       if (!fuelCanMutate(fuelDate)) { toast("Choose how to reconcile the saved daily total first"); return; }
       var editRow = saveFuel.closest(".item"), newName = editRow.querySelector('[data-fuel-edit="name"]').value.trim();
-      var newVals = ["k", "p", "c", "f"].map(function (key) { return fuelMacro(editRow.querySelector('[data-fuel-edit="' + key + '"]').value); });
+      var rawEditVals = ["k", "p", "c", "f"].map(function (key) { return editRow.querySelector('[data-fuel-edit="' + key + '"]').value; }), newVals = rawEditVals.map(fuelMacro);
       var updateList = fuelEntriesFor(fuelDate), updateEntry = updateList.filter(function (x) { return x.id === saveFuel.dataset.fuelSave; })[0];
       if (!updateEntry) { toast("That food entry was not found"); return; }
+      if (rawEditVals.some(function (v) { return !fuelMacroInputValid(v); })) { toast("Enter non-negative finite values; leave only unrecorded nutrients blank"); return; }
       if (!updateFuelEntry(updateEntry, newName, newVals)) { toast("Enter a name and valid values; leave only unrecorded nutrients blank"); return; }
       S.fuelDays[fuelDate] = { entries: updateList }; fuelEditId = null; updDay(fuelDate); save(); toast("Food updated"); render(); return;
     }
@@ -2888,15 +2947,15 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
     if (mlog) {
       var m = S.meals.filter(function (x) { return x.id === mlog.dataset.mlog; })[0];
       if (m) {
-        var mealNutrition = mealNutritionForLog(m.lines, m.servings);
-        if (!mealNutrition) { toast("Cannot log this meal: a referenced ingredient is missing or invalid. Edit the meal to repair it first."); return; }
-        if (!logEntry(m.name, mealNutrition, fuelDate, 'Saved meal · calculated from current local ingredient values')) toast("Choose how to reconcile the saved daily total first");
+        var mealPayload = fuelMealLogPayload(m, fuelMealPortionState(m.id));
+        if (!mealPayload) { toast(fuelMealSelection(m, fuelMealPortionState(m.id)).reason || "Cannot log this meal. Repair the saved meal first."); return; }
+        if (!logEntry(mealPayload.name, mealPayload.nutrition, fuelDate, 'Saved meal · calculated from current local ingredient values; template unchanged')) toast("Choose how to reconcile the saved daily total first");
         else { toast("Logged " + m.name + " · " + fmtDate(fuelDate)); checkBadges(); render(); }
       }
       return;
     }
     var medit = t.closest("[data-medit]");
-    if (medit) { var me = S.meals.filter(function (x) { return x.id === medit.dataset.medit; })[0]; if (me) { S.build = { name: me.name, servings: me.servings, lines: me.lines.map(function (l) { return { id: l.id, g: l.g }; }), editId: me.id }; save(); render(); window.scrollTo(0, 0); } return; }
+    if (medit) { var me = S.meals.filter(function (x) { return x.id === medit.dataset.medit; })[0]; if (me) { delete fuelMealPortions[me.id]; S.build = { name: me.name, servings: me.servings, lines: me.lines.map(function (l) { return { id: l.id, g: l.g }; }), editId: me.id }; save(); render(); window.scrollTo(0, 0); } return; }
     var mdel = t.closest("[data-mdel]");
     if (mdel) { if (mdel.dataset.armed) { S.meals = S.meals.filter(function (x) { return x.id !== mdel.dataset.mdel; }); save(); render(); } else { mdel.dataset.armed = "1"; mdel.textContent = "Sure?"; mdel.classList.add("armed"); } return; }
     var bdel = t.closest("[data-bdel]"); if (bdel) { S.build.lines.splice(+bdel.dataset.bdel, 1); save(); render(); return; }
@@ -2916,7 +2975,7 @@ pre.cfg { margin: 0; padding: 12px; background: rgba(0,0,0,.35); border: 1px sol
       if (!sumLines(S.build.lines)) { toast("Cannot save this meal: a referenced ingredient is missing or invalid. Remove or restore it first."); return; }
       var mealId = S.build.editId || "m" + Date.now(), existingMeal = S.meals.filter(function (x) { return x.id === mealId; })[0];
       var meal = { id: mealId, name: (S.build.name || "My meal").slice(0, 40), servings: Math.max(1, S.build.servings || 1), favorite: existingMeal ? existingMeal.favorite === true : false, lines: S.build.lines.map(function (l) { return { id: l.id, g: l.g }; }) };
-      var ix = S.meals.map(function (x) { return x.id; }).indexOf(meal.id); if (ix >= 0) S.meals[ix] = meal; else S.meals.push(meal);
+      var ix = S.meals.map(function (x) { return x.id; }).indexOf(meal.id); if (ix >= 0) { S.meals[ix] = meal; delete fuelMealPortions[meal.id]; } else S.meals.push(meal);
       S.build = blank().build; save(); toast("Meal saved"); render(); return;
     }
     if (t.closest("#b-clear")) { S.build = blank().build; save(); render(); return; }
